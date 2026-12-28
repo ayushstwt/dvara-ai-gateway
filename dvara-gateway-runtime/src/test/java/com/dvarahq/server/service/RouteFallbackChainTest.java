@@ -661,4 +661,64 @@ class RouteFallbackChainTest {
         assertThat(check.apply(java.util.stream.IntStream.range(0, 6)
                 .mapToObj(i -> new RouteConfig.FallbackTarget("p" + i, null)).toList())).contains("at most 5");
     }
+
+    // ── thinking in the history ─────────────────────────────────────────────────────────────
+
+    private static ChatRequest afterThinking(com.dvarahq.core.model.ContentBlock... blocks) {
+        return request("gpt-4o").toBuilder().messages(List.of(MultimodalMessage.user("one"),
+                MultimodalMessage.builder().role("assistant").content(List.of(blocks)).build(),
+                MultimodalMessage.user("two"))).build();
+    }
+
+    /** No host signed it, so it ties the conversation to no provider: it is left out and any fallback serves. */
+    @Test
+    void unsignedThinkingInTheHistory_isLeftOut_onThePrimaryAndOnAFallback() {
+        LlmProvider openai = provider("openai", "gpt");
+        LlmProvider mistral = provider("mistral", "mistral");
+        when(openai.chat(any())).thenThrow(OUTAGE);
+        when(mistral.chat(any())).thenReturn(response("r-t", "mistral-large"));
+
+        dispatcher(List.of(openai, mistral), routes(new RouteConfig.FallbackTarget("mistral", "mistral-large")))
+                .chat(afterThinking(new com.dvarahq.core.model.ContentBlock.ThinkingBlock("hm", null),
+                        new com.dvarahq.core.model.ContentBlock.TextBlock("answer")));
+
+        for (LlmProvider p : List.of(openai, mistral)) {
+            ArgumentCaptor<ChatRequest> sent = ArgumentCaptor.forClass(ChatRequest.class);
+            verify(p).chat(sent.capture());
+            assertThat(sent.getValue().getMessages()).hasSize(3);
+            assertThat(sent.getValue().getMessages().get(1).getContent())
+                    .containsExactly(new com.dvarahq.core.model.ContentBlock.TextBlock("answer"));
+        }
+    }
+
+    /** Signed and redacted thinking go to Anthropic as they came, and to nobody else. */
+    @Test
+    void signedOrRedactedThinkingInTheHistory_staysWithAnthropic() {
+        for (com.dvarahq.core.model.ContentBlock block : List.of(
+                new com.dvarahq.core.model.ContentBlock.ThinkingBlock("hm", "sig"),
+                new com.dvarahq.core.model.ContentBlock.RedactedThinkingBlock("opaque"))) {
+            LlmProvider first = provider("first", "gpt");
+            LlmProvider mistral = provider("mistral", "mistral");
+            LlmProvider anthropic = provider("anthropic", "claude");
+            when(first.speaksAnthropicMessages()).thenReturn(true);
+            when(anthropic.speaksAnthropicMessages()).thenReturn(true);
+            when(first.chat(any())).thenThrow(OUTAGE);
+            when(anthropic.chat(any())).thenReturn(response("r-s", "claude-b"));
+            ChatRequest caller = afterThinking(block);
+
+            dispatcher(List.of(first, mistral, anthropic), routes(
+                    new RouteConfig.FallbackTarget("mistral", "mistral-large"),
+                    new RouteConfig.FallbackTarget("anthropic", "claude-b"))).chat(caller);
+
+            verify(mistral, never()).chat(any());
+            ArgumentCaptor<ChatRequest> sent = ArgumentCaptor.forClass(ChatRequest.class);
+            verify(anthropic).chat(sent.capture());
+            assertThat(sent.getValue().getMessages()).isEqualTo(caller.getMessages());
+
+            LlmProvider openai = provider("openai", "gpt");
+            assertThatThrownBy(() -> dispatcher(List.of(openai), routes()).chat(caller))
+                    .hasMessageContaining("thinking blocks in the conversation");
+            verify(openai, never()).chat(any());
+        }
+    }
 }

@@ -36,6 +36,7 @@ import java.util.List;
  *       {@code input}. Its calls already travel as {@code {"input": "..."}}, so they need no change.</li>
  *   <li>An image in a tool result goes to a provider that cannot take one there in a user message right after
  *       the tool results, each image labelled with the call it came from. The tool result keeps its text.</li>
+ *   <li>A thinking block with no signature is left out: no provider takes one back.</li>
  *   <li>OpenAI's tuning fields are not sent to a provider without them; that is logged at DEBUG, with why.</li>
  * </ul>
  */
@@ -50,7 +51,7 @@ public final class ProviderShapes {
         if (request == null) {
             return null;
         }
-        ChatRequest out = request;
+        ChatRequest out = request.withoutUnsignedThinking();
         if (!provider.takesCustomTools() && out.getTools() != null && out.getTools().stream().anyMatch(ToolDefinition::isCustom)) {
             out = out.toBuilder().tools(out.getTools().stream().map(ToolDefinition::asFunction).toList()).build();
         }

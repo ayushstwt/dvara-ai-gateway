@@ -49,6 +49,10 @@ import java.util.Set;
  * whose type the gateway does not read is opaque: it is left where it is, never dropped, and named in
  * {@link #opaqueBlocks()} so a new type is visible. The same view is what a provider that is not Anthropic is
  * sent, and {@link #ignoredByOthers()} names what such a provider is not given.</p>
+ *
+ * <p>One thing is taken out: a {@code thinking} block with no signature in an assistant message. It is an
+ * earlier answer of a provider that signs nothing, and Anthropic refuses it. An assistant message that held
+ * nothing else goes with it, since an empty message is refused too. Signed and redacted thinking stay.</p>
  */
 public final class AnthropicMessagesBody {
 
@@ -65,6 +69,8 @@ public final class AnthropicMessagesBody {
             .setNodeFactory(JsonNodeFactory.withExactBigDecimals(true));
 
     private final ObjectNode raw;
+    /** The body without unsigned thinking; {@link #raw} itself when it had none. The view and slots are of this. */
+    private final ObjectNode sendable;
     private final List<MultimodalMessage> view;
     private final List<Slot> slots;
     private final Map<String, Integer> opaque;
@@ -75,14 +81,58 @@ public final class AnthropicMessagesBody {
 
     private AnthropicMessagesBody(ObjectNode raw) {
         this.raw = raw;
+        this.sendable = withoutUnsignedThinking(raw);
         Reader reader = new Reader();
-        reader.read(raw);
+        reader.read(sendable);
         this.view = List.copyOf(reader.messages);
         this.slots = List.copyOf(reader.slots);
         this.opaque = Collections.unmodifiableMap(reader.opaque);
         this.othersIgnore = Collections.unmodifiableSet(reader.othersIgnore);
         this.anthropicOnly = List.copyOf(reader.anthropicOnly);
         this.cacheMarkers = List.copyOf(reader.cacheMarkers);
+    }
+
+    private static ObjectNode withoutUnsignedThinking(ObjectNode body) {
+        boolean any = false;
+        for (JsonNode message : body.path("messages")) {
+            any |= hasUnsignedThinking(message);
+        }
+        if (!any) {
+            return body;
+        }
+        ObjectNode copy = body.deepCopy();
+        for (Iterator<JsonNode> messages = copy.path("messages").iterator(); messages.hasNext(); ) {
+            JsonNode message = messages.next();
+            if (!hasUnsignedThinking(message)) {
+                continue;
+            }
+            ArrayNode content = (ArrayNode) message.get("content");
+            for (Iterator<JsonNode> blocks = content.iterator(); blocks.hasNext(); ) {
+                if (unsignedThinking(blocks.next())) {
+                    blocks.remove();
+                }
+            }
+            if (content.isEmpty()) {
+                messages.remove();
+            }
+        }
+        return copy;
+    }
+
+    private static boolean hasUnsignedThinking(JsonNode message) {
+        if (!"assistant".equals(message.path("role").asText("")) || !message.path("content").isArray()) {
+            return false;
+        }
+        for (JsonNode block : message.path("content")) {
+            if (unsignedThinking(block)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean unsignedThinking(JsonNode block) {
+        return "thinking".equals(block.path("type").asText("")) && block.path("signature").asText("").isBlank();
     }
 
     /**
@@ -190,7 +240,7 @@ public final class AnthropicMessagesBody {
     }
 
     /**
-     * The body to send to Anthropic: as it came, with the governed request's text written back where each
+     * The body to send to Anthropic: as it came, less any unsigned thinking, with the governed request's text written back where each
      * piece came from, and the model and sampling values the gateway set. A value governance did not change
      * is not touched.
      *
@@ -209,7 +259,7 @@ public final class AnthropicMessagesBody {
     }
 
     private ObjectNode governedBody(ChatRequest governed) {
-        ObjectNode copy = raw.deepCopy();
+        ObjectNode copy = sendable.deepCopy();
         List<Value> values = values(governed.getMessages());
         if (values.size() != slots.size()) {
             throw new GatewayException("UNSUPPORTED_CAPABILITY", "A gateway control changed the shape of the "

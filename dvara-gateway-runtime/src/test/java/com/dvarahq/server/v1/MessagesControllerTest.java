@@ -601,6 +601,27 @@ class MessagesControllerTest {
                 new ContentBlock.TextBlock("hello"));
     }
 
+    /** A host that signs nothing answered the last turn: its thinking comes back unsigned, and ties to nobody. */
+    @Test
+    void anEarlierAnswerWithUnsignedThinkingIsAccepted_forAnyProvider() throws Exception {
+        when(dispatcher.chat(any())).thenReturn(reply("ok", "stop", null));
+
+        mockMvc.perform(messages("""
+                        {"model": "together/m", "max_tokens": 2000,
+                         "messages": [
+                           {"role": "user", "content": "hi"},
+                           {"role": "assistant", "content": [
+                             {"type": "thinking", "thinking": "hmm", "signature": ""},
+                             {"type": "text", "text": "hello"}]},
+                           {"role": "user", "content": "again"}]}
+                        """))
+                .andExpect(status().isOk());
+
+        assertThat(sentRequest().getMessages().get(1).getContent())
+                .containsExactly(new ContentBlock.TextBlock("hello"));
+        assertThat(sentRequest().needsAnthropic()).isFalse();
+    }
+
     @Test
     void aReplyWithThinkingComesBackWithItsBlocksFirst() throws Exception {
         when(dispatcher.chat(any())).thenReturn(ChatResponse.builder().id("c").model("claude-sonnet-4-5")

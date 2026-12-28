@@ -22,9 +22,11 @@ import com.fasterxml.jackson.annotation.JsonTypeInfo;
 /**
  * One part of a message's content.
  *
- * <p>Text and images are what every doorway produces. The two thinking kinds are Anthropic's extended
- * thinking, which only the Anthropic Messages doorway carries and only an Anthropic provider takes: a
- * request that holds one is refused on any other provider, so no other provider ever sees one. A tool call is
+ * <p>Text and images are what every doorway produces. The two thinking kinds are what a model wrote before its
+ * answer. In a response, Anthropic, Gemini and the OpenAI-compatible hosts produce them. In a request, only
+ * Anthropic can read its own signed or redacted thinking back, so a request that holds one is refused on any
+ * other provider; a thinking block with no signature is left out before a provider is called
+ * ({@link ChatRequest#withoutUnsignedThinking()}). A tool call is
  * not a content block here — it travels on {@link MultimodalMessage#getToolCalls()} as a
  * {@link ToolCall}, which is the shape the OpenAI-compatible API this gateway serves puts it in, and
  * a tool result travels as a {@code tool}-role message carrying
@@ -90,12 +92,18 @@ public sealed interface ContentBlock
     }
 
     /**
-     * A block of the model's extended thinking, as Anthropic returns it. The {@code signature} is
-     * Anthropic's proof that the text is what the model wrote: the block has to go back to Anthropic
-     * unchanged on a later turn, so nothing here may rewrite it on the way in. On the way out it is output
-     * like any other, and the response checks read it.
+     * A block of the model's thinking. The {@code signature} is Anthropic's proof that the text is what the
+     * model wrote: a signed block has to go back to Anthropic unchanged on a later turn, so nothing here may
+     * rewrite it on the way in. An OpenAI-compatible host sends no signature, and it is null then. On the way
+     * out thinking is output like any other, and the response checks read it.
      */
     record ThinkingBlock(String thinking, String signature) implements ContentBlock {
+
+        /** Whether the block carries a signature. Without one, no provider can take it back. */
+        public boolean signed() {
+            return signature != null && !signature.isBlank();
+        }
+
         @Override public String textContent() { return null; }
     }
 

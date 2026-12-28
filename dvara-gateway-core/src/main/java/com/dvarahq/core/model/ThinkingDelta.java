@@ -16,12 +16,13 @@
 package com.dvarahq.core.model;
 
 /**
- * One fragment of a streamed block of Anthropic's extended thinking.
+ * One fragment of a streamed block of the model's thinking.
  *
  * <p>Anthropic streams a thinking block as its text in slices, then its signature; a redacted block comes
  * whole, as one piece of encrypted data. {@code index} joins the fragments of one block, zero-based and
  * consecutive among the response's thinking blocks, whatever Anthropic's own block numbers were. A
- * fragment that opens a block may carry no text at all.</p>
+ * fragment that opens a block may carry no text at all. An OpenAI-compatible host streams text only, with no
+ * signature, and all of it is block 0.</p>
  *
  * @param index     which thinking block this fragment belongs to
  * @param text      a slice of the thinking text, or null

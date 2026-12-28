@@ -220,4 +220,76 @@ class AnthropicMessagesBodyTest {
         assertThat(ChatRequest.builder().model("claude-x").messages(body.messages()).build().cacheMarkers())
                 .as("not a Messages API request").isEmpty();
     }
+
+    /** An earlier answer of a provider that signs nothing: Anthropic refuses its thinking, so it is taken out. */
+    @Test
+    void unsignedThinkingIsLeftOut_andSignedAndRedactedThinkingStay() throws Exception {
+        AnthropicMessagesBody body = parse("""
+                {"model": "claude-x", "max_tokens": 100, "future_field": 2.50, "messages": [
+                  {"role": "user", "content": "alice@example.com"},
+                  {"role": "assistant", "content": [
+                    {"type": "thinking", "thinking": "none"},
+                    {"type": "thinking", "thinking": "blank", "signature": " "},
+                    {"type": "thinking", "thinking": "", "signature": "sig"},
+                    {"type": "redacted_thinking", "data": "opaque"},
+                    {"type": "future_block", "x": 1},
+                    {"type": "text", "text": "Hi"},
+                    {"type": "tool_use", "id": "t1", "name": "Read", "input": {"path": "a"}}]},
+                  {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}]}
+                """);
+        assertThat(body.messages().get(1).getContent()).containsExactly(new ContentBlock.ThinkingBlock("", "sig"),
+                new ContentBlock.RedactedThinkingBlock("opaque"), new ContentBlock.TextBlock("Hi"));
+
+        // Governed text still lands where it came from, after the blocks before it are gone.
+        List<MultimodalMessage> governed = new ArrayList<>(body.messages());
+        governed.set(1, governed.get(1).toBuilder().content(List.of(new ContentBlock.ThinkingBlock("", "sig"),
+                new ContentBlock.RedactedThinkingBlock("opaque"), new ContentBlock.TextBlock("Bye"))).build());
+        String sent = body.governedJson(ChatRequest.builder().model("claude-x").messages(governed).build());
+
+        assertThat(JSON.readTree(sent)).isEqualTo(JSON.readTree("""
+                {"model": "claude-x", "max_tokens": 100, "future_field": 2.50, "messages": [
+                  {"role": "user", "content": "alice@example.com"},
+                  {"role": "assistant", "content": [
+                    {"type": "thinking", "thinking": "", "signature": "sig"},
+                    {"type": "redacted_thinking", "data": "opaque"},
+                    {"type": "future_block", "x": 1},
+                    {"type": "text", "text": "Bye"},
+                    {"type": "tool_use", "id": "t1", "name": "Read", "input": {"path": "a"}}]},
+                  {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}]}
+                """));
+    }
+
+    /** Anthropic refuses an assistant message with no content, and takes two user messages in a row. */
+    @Test
+    void anAssistantMessageOfUnsignedThinkingAloneIsLeftOutWhole() throws Exception {
+        AnthropicMessagesBody body = parse("""
+                {"model": "claude-x", "max_tokens": 100, "messages": [
+                  {"role": "user", "content": "one"},
+                  {"role": "assistant", "content": [{"type": "thinking", "thinking": "cut off"}]},
+                  {"role": "user", "content": "two"}]}
+                """);
+
+        assertThat(body.messages()).extracting(MultimodalMessage::textContent).containsExactly("one", "two");
+        assertThat(JSON.readTree(body.governedJson(ChatRequest.builder().model("claude-x")
+                .messages(body.messages()).build()))).isEqualTo(JSON.readTree("""
+                {"model": "claude-x", "max_tokens": 100, "messages": [
+                  {"role": "user", "content": "one"}, {"role": "user", "content": "two"}]}
+                """));
+    }
+
+    /** Text, not only JSON values: field order, numbers and an already empty message are the caller's. */
+    @Test
+    void aBodyWithNothingToRemoveIsSentByteForByte() {
+        String sent = "{\"messages\":[{\"content\":[],\"role\":\"assistant\"},{\"role\":\"assistant\",\"content\":["
+                + "{\"signature\":\"sig\",\"type\":\"thinking\",\"thinking\":\"hm\"},"
+                + "{\"type\":\"redacted_thinking\",\"data\":\"opaque\"}]}],\"x\":1.50,\"model\":\"claude-x\"}";
+        AnthropicMessagesBody body = parse(sent);
+
+        assertThat(body.governedJson(ChatRequest.builder().model("claude-x").messages(body.messages()).build()))
+                .isEqualTo(sent);
+    }
+
+    private static AnthropicMessagesBody parse(String json) {
+        return AnthropicMessagesBody.parse(json.getBytes(StandardCharsets.UTF_8));
+    }
 }

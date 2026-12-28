@@ -496,7 +496,8 @@ public abstract class AbstractOpenAiCompatibleProvider extends AbstractLlmProvid
                 : request.getTools().stream().filter(com.dvarahq.core.model.ToolDefinition::isCustom)
                         .map(com.dvarahq.core.model.ToolDefinition::getName)
                         .collect(Collectors.toSet());
-        List<Map<String, Object>> messages = request.getMessages().stream()
+        // This provider's own answers can hold unsigned thinking, so a caller that sends one back is not refused.
+        List<Map<String, Object>> messages = request.withoutUnsignedThinking().getMessages().stream()
                 .map(m -> serializeMessage(m, customTools))
                 .collect(Collectors.toList());
 
@@ -617,7 +618,7 @@ public abstract class AbstractOpenAiCompatibleProvider extends AbstractLlmProvid
                 .map(b -> switch (b) {
                     case ContentBlock.TextBlock tb -> (Object) Map.of("type", "text", "text", tb.text());
                     case ContentBlock.ImageBlock ib -> Map.of("type", "image_url", "image_url", imageUrl(ib));
-                    // Only an Anthropic provider takes thinking; the dispatcher never sends it here.
+                    // Signed thinking is Anthropic's alone; the dispatcher never sends it here.
                     case ContentBlock.ThinkingBlock _, ContentBlock.RedactedThinkingBlock _ ->
                             throw new GatewayException("UNSUPPORTED_CAPABILITY",
                                     name() + " cannot take extended thinking; only an Anthropic provider can.");
@@ -688,9 +689,13 @@ public abstract class AbstractOpenAiCompatibleProvider extends AbstractLlmProvid
     }
 
     private MultimodalMessage toAssistantMessage(OaiChatResponse.OaiMessage m) {
+        ContentBlock answer = new ContentBlock.TextBlock(m.getContent() != null ? m.getContent() : "");
+        String thinking = OpenAiCompatibleStreamDecoder.thinkingText(m.getReasoningContent(), m.getReasoning());
         MultimodalMessage.MultimodalMessageBuilder builder = MultimodalMessage.builder()
                 .role(m.getRole() != null ? m.getRole() : "assistant")
-                .content(List.of(new ContentBlock.TextBlock(m.getContent() != null ? m.getContent() : "")));
+                // Thinking first, as the model wrote it. These hosts sign nothing.
+                .content(thinking == null ? List.of(answer)
+                        : List.of(new ContentBlock.ThinkingBlock(thinking, null), answer));
         if (m.getToolCalls() != null && !m.getToolCalls().isEmpty()) {
             builder.toolCalls(m.getToolCalls().stream()
                     .map(tc -> tc.getCustom() != null
@@ -736,6 +741,9 @@ public abstract class AbstractOpenAiCompatibleProvider extends AbstractLlmProvid
         static class OaiMessage {
             private String role;
             private String content;
+            /** Objects, not strings: a host that sends another shape here must not fail the answer. */
+            @JsonProperty("reasoning_content") private Object reasoningContent;
+            private Object reasoning;
             @JsonProperty("tool_calls") private List<OaiToolCall> toolCalls;
         }
 

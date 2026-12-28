@@ -17,6 +17,7 @@ package com.dvarahq.providers.together;
 
 import com.dvarahq.core.model.ChatRequest;
 import com.dvarahq.core.model.ChatResponse;
+import com.dvarahq.core.model.ContentBlock;
 import com.dvarahq.core.model.MultimodalMessage;
 import com.dvarahq.core.model.SseChunk;
 import com.dvarahq.core.model.ToolDefinition;
@@ -151,5 +152,39 @@ class TogetherProviderTest {
 
     private static ChatRequest.ChatRequestBuilder request(String model) {
         return ChatRequest.builder().model(model).messages(List.of(MultimodalMessage.user("hi")));
+    }
+
+    @Test
+    void thinkingTextIsCarriedAsThinking() {
+        server.expect(requestTo(BASE_URL + "/chat/completions")).andRespond(withSuccess("""
+                {"id":"c1","object":"chat.completion","created":1,"model":"m",
+                 "choices":[{"index":0,"message":{"role":"assistant","content":"hi","reasoning_content":"Let me think"},
+                   "finish_reason":"stop"}],
+                 "usage":{"prompt_tokens":3,"completion_tokens":5,"total_tokens":8}}
+                """, MediaType.APPLICATION_JSON));
+
+        ChatResponse response = provider.chat(ChatRequest.builder().model("together/m")
+                .messages(List.of(MultimodalMessage.user("Hi"))).build());
+
+        assertThat(response.getChoices().get(0).getMessage().getContent())
+                .filteredOn(ContentBlock.ThinkingBlock.class::isInstance)
+                .extracting(b -> ((ContentBlock.ThinkingBlock) b).thinking())
+                .containsExactly("Let me think");
+    }
+
+    /** An application that calls the provider itself can send the answer back as it got it. */
+    @Test
+    void anAnswerWithThinkingCanBeSentBack() {
+        server.expect(requestTo(BASE_URL + "/chat/completions"))
+                .andExpect(jsonPath("$.messages.length()").value(3))
+                .andExpect(jsonPath("$.messages[1].content").value("hi"))
+                .andRespond(withSuccess(ANSWER, MediaType.APPLICATION_JSON));
+        MultimodalMessage answer = MultimodalMessage.builder().role("assistant").content(List.of(
+                new ContentBlock.ThinkingBlock("Let me think", null), new ContentBlock.TextBlock("hi"))).build();
+
+        provider.chat(ChatRequest.builder().model("together/m").messages(List.of(
+                MultimodalMessage.user("Hi"), answer, MultimodalMessage.user("Again"))).build());
+
+        server.verify();
     }
 }
