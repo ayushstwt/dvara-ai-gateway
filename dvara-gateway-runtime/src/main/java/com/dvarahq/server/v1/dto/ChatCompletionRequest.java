@@ -55,8 +55,9 @@ public class ChatCompletionRequest {
     private Integer maxCompletionTokens;
 
     /**
-     * OpenAI's reasoning effort, sent to OpenAI and Azure OpenAI as the client sent it, so a model's refusal (for
-     * example of function tools with an effort) reaches the client. Other providers are not sent it; that is logged.
+     * OpenAI's reasoning effort, sent to OpenAI and Azure OpenAI as the client sent it, so a model's refusal reaches
+     * the client. A request with tools goes to their Responses API, unless the effort is {@code none}; with no effort
+     * the model uses its own default. Other providers are not sent it; that is logged.
      */
     @JsonProperty("reasoning_effort")
     private String reasoningEffort;

@@ -133,10 +133,11 @@ public abstract class AbstractOpenAiCompatibleProvider extends AbstractLlmProvid
     @Override
     public ChatResponse chat(ChatRequest request) {
         if (request.getOpenAiResponses() != null && responsesUri() != null) {
-            return responsesChat(request);
+            return responsesChat(request, false);
         }
         if (responsesUri() != null && ChatViaResponses.needed(request)) {
-            return responsesChat(request.toBuilder().openAiResponses(ChatViaResponses.body(request)).build());
+            return responsesChat(request.toBuilder().openAiResponses(ChatViaResponses.body(request)).build(),
+                    ChatViaResponses.effortUnnamed(request));
         }
         Map<String, Object> body = buildChatBody(request);
 
@@ -186,7 +187,12 @@ public abstract class AbstractOpenAiCompatibleProvider extends AbstractLlmProvid
         return request.getModel();
     }
 
-    private ChatResponse responsesChat(ChatRequest request) {
+    /**
+     * @param asChat the caller sent a chat request that names no reasoning effort, so the answer reads as Chat
+     *               Completions would give it: a failed response is an error, an answer a content filter cut short
+     *               finishes with {@code content_filter}, and the model is the one OpenAI names
+     */
+    private ChatResponse responsesChat(ChatRequest request, boolean asChat) {
         OpenAiResponsesBody passthrough = request.getOpenAiResponses();
         String answer = restClient.post()
                 .uri(responsesUri(), responsesUriVars(request))
@@ -198,14 +204,18 @@ public abstract class AbstractOpenAiCompatibleProvider extends AbstractLlmProvid
                 })
                 .body(String.class);
         com.fasterxml.jackson.databind.node.ObjectNode response = OpenAiResponsesBody.parseResponse(answer);
+        if (asChat && "failed".equals(response.path("status").asText(""))) {
+            throw com.dvarahq.providers.support.OpenAiResponsesStreamDecoder.failedResponse(response, upstreamLabel());
+        }
         MultimodalMessage message = OpenAiResponsesBody.responseMessage(response);
         String finish = "incomplete".equals(response.path("status").asText(""))
-                ? "length" : message.getToolCalls() != null ? "tool_calls" : "stop";
+                ? com.dvarahq.providers.support.OpenAiResponsesStreamDecoder.incompleteReason(response, asChat)
+                : message.getToolCalls() != null ? "tool_calls" : "stop";
         ChatResponse out = ChatResponse.builder()
                 .id(response.path("id").asText(null))
                 .object("chat.completion")
                 .created(response.path("created_at").asLong(java.time.Instant.now().getEpochSecond()))
-                .model(request.getModel())
+                .model(asChat ? response.path("model").asText(request.getModel()) : request.getModel())
                 .choices(List.of(ChatResponse.Choice.builder().index(0).message(message).finishReason(finish).build()))
                 .usage(OpenAiResponsesBody.responseUsage(response))
                 .build();
@@ -213,7 +223,8 @@ public abstract class AbstractOpenAiCompatibleProvider extends AbstractLlmProvid
         return out;
     }
 
-    private Iterator<SseChunk> responsesStream(ChatRequest request) {
+    /** @param asChat as for {@link #responsesChat} */
+    private Iterator<SseChunk> responsesStream(ChatRequest request, boolean asChat) {
         OpenAiResponsesBody passthrough = request.getOpenAiResponses();
         return restClient.post()
                 .uri(responsesUri(), responsesUriVars(request))
@@ -226,7 +237,8 @@ public abstract class AbstractOpenAiCompatibleProvider extends AbstractLlmProvid
                     java.io.InputStream responseBody = res.getBody();
                     BufferedReader reader = new BufferedReader(new InputStreamReader(responseBody, StandardCharsets.UTF_8));
                     return new com.dvarahq.providers.support.OpenAiResponsesStreamDecoder(
-                            () -> StreamTransport.release(res, responseBody), reader, request.getModel(), upstreamLabel());
+                            () -> StreamTransport.release(res, responseBody), reader, request.getModel(), upstreamLabel(),
+                            asChat);
                 }, false);
     }
 
@@ -445,11 +457,13 @@ public abstract class AbstractOpenAiCompatibleProvider extends AbstractLlmProvid
     @Override
     public Iterator<SseChunk> streamChat(ChatRequest request) {
         if (request.getOpenAiResponses() != null && responsesUri() != null) {
-            return responsesStream(request);
+            return responsesStream(request, false);
         }
-        // Chat Completions refuses function tools with a reasoning effort on OpenAI's newest models.
+        // Chat Completions refuses function tools on OpenAI's newest models when they reason, whether the request
+        // names an effort or the model reasons by default.
         if (responsesUri() != null && ChatViaResponses.needed(request)) {
-            return responsesStream(request.toBuilder().openAiResponses(ChatViaResponses.body(request)).build());
+            return responsesStream(request.toBuilder().openAiResponses(ChatViaResponses.body(request)).build(),
+                    ChatViaResponses.effortUnnamed(request));
         }
         Map<String, Object> body = buildChatBody(request);
         body.put("stream", true);

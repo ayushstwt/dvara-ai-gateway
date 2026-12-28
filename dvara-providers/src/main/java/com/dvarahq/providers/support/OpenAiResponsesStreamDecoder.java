@@ -46,6 +46,9 @@ import java.util.Set;
  * {@code response.incomplete} ends the stream with the finish reason {@code length}.
  * {@code response.failed} and {@code error} are a {@code PROVIDER_ERROR}, as is a stream that ends before its
  * terminal event. Every other event is a chunk with no content.</p>
+ *
+ * <p>Read as Chat Completions ({@code asChat}), each chunk also carries the response's id and the model OpenAI names,
+ * and an answer a content filter cut short finishes with {@code content_filter}.</p>
  */
 public final class OpenAiResponsesStreamDecoder implements Iterator<SseChunk>, AutoCloseable, ReleasableUpstream {
 
@@ -53,6 +56,10 @@ public final class OpenAiResponsesStreamDecoder implements Iterator<SseChunk>, A
     private final AutoCloseable transport;
     private final String model;
     private final String upstreamLabel;
+    private final boolean asChat;
+    /** Read as Chat Completions: the response's id and OpenAI's own name for the model, once an event names them. */
+    private String responseId;
+    private String upstreamModel;
     private SseChunk next;
     private boolean done;
     /** Output item id → zero-based tool-call index, in the order calls open. */
@@ -60,10 +67,17 @@ public final class OpenAiResponsesStreamDecoder implements Iterator<SseChunk>, A
     private final Set<String> customCalls = new HashSet<>();
 
     public OpenAiResponsesStreamDecoder(AutoCloseable transport, BufferedReader reader, String model, String upstreamLabel) {
+        this(transport, reader, model, upstreamLabel, false);
+    }
+
+    /** @param asChat whether the chunks read as Chat Completions would give them; see the class comment */
+    public OpenAiResponsesStreamDecoder(AutoCloseable transport, BufferedReader reader, String model, String upstreamLabel,
+                                        boolean asChat) {
         this.transport = transport;
         this.reader = reader;
         this.model = model;
         this.upstreamLabel = upstreamLabel;
+        this.asChat = asChat;
     }
 
     @Override
@@ -115,6 +129,13 @@ public final class OpenAiResponsesStreamDecoder implements Iterator<SseChunk>, A
     private SseChunk map(JsonNode event, String data) {
         String type = event.path("type").asText("");
         SseChunk.SseChunkBuilder chunk = SseChunk.builder().model(model).responsesEvent(new ResponsesEvent(type, data));
+        if (asChat) {
+            JsonNode response = event.path("response");
+            if (responseId == null) responseId = text(response, "id");
+            if (upstreamModel == null) upstreamModel = text(response, "model");
+            chunk.id(responseId).upstreamModel(upstreamModel);
+            if (upstreamModel != null) chunk.model(upstreamModel);
+        }
         switch (type) {
             case "response.output_text.delta" -> chunk.delta(event.path("delta").asText(""));
             case "response.output_item.added" -> {
@@ -164,7 +185,7 @@ public final class OpenAiResponsesStreamDecoder implements Iterator<SseChunk>, A
                     .usage(OpenAiResponsesBody.responseUsage(event.path("response")));
             case "response.incomplete" -> chunk.done(true)
                     .id(event.path("response").path("id").asText(null))
-                    .finishReason("length")
+                    .finishReason(incompleteReason(event.path("response"), asChat))
                     .usage(OpenAiResponsesBody.responseUsage(event.path("response")));
             case "response.failed", "error" -> throw failure(type, event, data);
             default -> { }
@@ -191,6 +212,30 @@ public final class OpenAiResponsesStreamDecoder implements Iterator<SseChunk>, A
                 : upstreamLabel + " ended the stream with an error" + GatewayException.describeHttpStatus(status) + ": "
                         + ProviderErrors.masked(reason);
         return new com.dvarahq.core.exception.ProviderStreamFailure(status, said, code, new ResponsesEvent(type, data));
+    }
+
+    /**
+     * The finish reason of an incomplete response: {@code length}, or {@code content_filter} when that is why it is
+     * incomplete and the answer is read as Chat Completions.
+     */
+    public static String incompleteReason(JsonNode response, boolean asChat) {
+        return asChat
+                && "content_filter".equals(response.path("incomplete_details").path("reason").asText(""))
+                ? "content_filter" : "length";
+    }
+
+    /**
+     * A whole response whose status is {@code failed}, as the error a refused call gives: the status its code stands
+     * for, so a fault at the provider or a limit is retried and falls back and a rejected request is not.
+     */
+    public static GatewayException failedResponse(JsonNode response, String upstreamLabel) {
+        JsonNode error = response.path("error");
+        String code = text(error, "code");
+        String message = text(error, "message");
+        String reason = code == null ? message : message == null ? code : code + ": " + message;
+        int status = statusFor(code);
+        String said = upstreamLabel + " API error " + status + GatewayException.describeHttpStatus(status);
+        return GatewayException.upstream(status, reason == null ? said : said + ": " + ProviderErrors.masked(reason));
     }
 
     private static String text(JsonNode node, String field) {

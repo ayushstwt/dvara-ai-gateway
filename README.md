@@ -442,6 +442,11 @@ An entry without `models` is its type's single provider, as before; its `name` i
 needs no change. To move a host you reached through `type: openai` with its `base_url` to an instance, give it a name
 of its own, set `type: openai-compatible`, list its models, and route its models to the new name.
 
+Move it if the host has no Responses API. The gateway sends a chat request with tools to `/responses` on `type: openai`
+and `type: azure-openai`, because OpenAI's reasoning models refuse tools on Chat Completions, and such a host fails it.
+A request with `reasoning_effort: none`, or with no effort and a `stop`, a `seed`, a penalty or a token limit under 16,
+stays on `/chat/completions`. An `openai-compatible` instance is always sent `/chat/completions`.
+
 The `preset` key of 1.20.0 is gone: vLLM, NVIDIA NIM, Together, Fireworks and OpenRouter are providers of their own.
 An instance that still sets `preset` gets one line at startup naming the provider that replaced it and the environment
 variables that switch it on.
