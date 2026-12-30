@@ -179,9 +179,9 @@ public class ChatRequest {
 
     /**
      * What in this request only an Anthropic provider can serve, in plain words: extended thinking, tool search
-     * and deferred tools, and signed or redacted thinking blocks in the history (only Anthropic can read them
-     * back). A thinking block with no signature does not count: it is left out for every provider
-     * ({@link #withoutUnsignedThinking()}). Empty when any provider can serve it.
+     * and deferred tools, and thinking blocks in the history (only Anthropic can read them back). An
+     * OpenAI-compatible host's thinking does not count: it is left out for every provider
+     * ({@link #withoutHostThinking()}). Empty when any provider can serve it.
      */
     public java.util.List<String> anthropicOnly() {
         java.util.List<String> out = new java.util.ArrayList<>();
@@ -191,7 +191,7 @@ public class ChatRequest {
         boolean thinkingBlocks = messages != null && messages.stream()
                 .filter(m -> m != null && m.getContent() != null)
                 .flatMap(m -> m.getContent().stream())
-                .anyMatch(b -> b instanceof ContentBlock.ThinkingBlock t && t.signed()
+                .anyMatch(b -> b instanceof ContentBlock.ThinkingBlock t && !t.fromCompatibleHost()
                         || b instanceof ContentBlock.RedactedThinkingBlock);
         if (thinkingBlocks) {
             out.add("thinking blocks in the conversation");
@@ -200,23 +200,23 @@ public class ChatRequest {
     }
 
     /**
-     * This request without the thinking blocks that carry no signature, or this same request when it has none.
-     * They come from an earlier answer of an OpenAI-compatible host, and no provider takes them back. A message
-     * that held nothing else is left out, since providers refuse an empty one. Signed and redacted thinking
-     * stay.
+     * This request without the thinking an OpenAI-compatible host wrote, or this same request when it has none.
+     * An application that calls a provider itself can send such an answer back, and no provider takes the
+     * thinking. A message that held nothing else is left out: Anthropic and Bedrock refuse one with empty text.
+     * Every other thinking block stays.
      */
-    public ChatRequest withoutUnsignedThinking() {
-        if (messages == null || messages.stream().noneMatch(ChatRequest::hasUnsignedThinking)) {
+    public ChatRequest withoutHostThinking() {
+        if (messages == null || messages.stream().noneMatch(ChatRequest::hasHostThinking)) {
             return this;
         }
         java.util.List<MultimodalMessage> kept = new java.util.ArrayList<>();
         for (MultimodalMessage m : messages) {
-            if (!hasUnsignedThinking(m)) {
+            if (!hasHostThinking(m)) {
                 kept.add(m);
                 continue;
             }
             java.util.List<ContentBlock> content = m.getContent().stream()
-                    .filter(b -> !isUnsignedThinking(b)).toList();
+                    .filter(b -> !isHostThinking(b)).toList();
             if (!content.isEmpty() || (m.getToolCalls() != null && !m.getToolCalls().isEmpty())) {
                 kept.add(m.toBuilder().content(content).build());
             }
@@ -224,11 +224,11 @@ public class ChatRequest {
         return toBuilder().messages(kept).build();
     }
 
-    private static boolean hasUnsignedThinking(MultimodalMessage m) {
-        return m != null && m.getContent() != null && m.getContent().stream().anyMatch(ChatRequest::isUnsignedThinking);
+    private static boolean hasHostThinking(MultimodalMessage m) {
+        return m != null && m.getContent() != null && m.getContent().stream().anyMatch(ChatRequest::isHostThinking);
     }
 
-    private static boolean isUnsignedThinking(ContentBlock b) {
-        return b instanceof ContentBlock.ThinkingBlock t && !t.signed();
+    private static boolean isHostThinking(ContentBlock b) {
+        return b instanceof ContentBlock.ThinkingBlock t && t.fromCompatibleHost();
     }
 }

@@ -533,8 +533,7 @@ public class PiiScanService implements PiiEnforcer {
             if (block instanceof ContentBlock.ThinkingBlock tb && tb.thinking() != null) {
                 PiiScanResult result = detector.scan(tb.thinking(), customPatterns);
                 if (result.hasPii()) {
-                    block = new ContentBlock.ThinkingBlock(
-                            replace.apply(tb.thinking(), result.entities(), workspaceId), tb.signature());
+                    block = tb.withThinking(replace.apply(tb.thinking(), result.entities(), workspaceId));
                 }
             }
             blocks.add(block);

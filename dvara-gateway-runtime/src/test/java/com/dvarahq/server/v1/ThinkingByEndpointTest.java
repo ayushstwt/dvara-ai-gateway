@@ -85,12 +85,15 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * The model's thinking on {@code /v1/chat/completions}, from the upstream's bytes to the client's: a real provider
- * against a stub of its API, and the real PII, guardrail and streaming enforcement between it and the controller.
+ * Which endpoint returns whose thinking, from the upstream's bytes to the client's: a real provider against a stub
+ * of its API, and the real PII, guardrail and streaming enforcement between it and the controller. An
+ * OpenAI-compatible host's thinking is returned on {@code /v1/chat/completions} and nowhere else; Claude's is not
+ * returned there.
  */
-@WebMvcTest(ChatCompletionController.class)
+@WebMvcTest({ChatCompletionController.class, MessagesController.class, GeminiController.class,
+        ResponsesController.class})
 @Import(TestMetricsConfig.class)
-class ThinkingOnChatCompletionsTest {
+class ThinkingByEndpointTest {
 
     private static final String SSN = "123-45-6789";
     private static final String BANNED = "forbidden plan";
@@ -259,7 +262,7 @@ class ThinkingOnChatCompletionsTest {
         when(dispatcher.streamChat(any())).thenReturn(List.of(
                 SseChunk.builder().id("c").model("m").toolCalls(List.of(
                         ToolCallDelta.open(0, "call_1", "apply_patch", "{\"input\":\"x"))).build(),
-                SseChunk.builder().id("c").model("m").thinking(ThinkingDelta.text(0, "Done")).toolCalls(List.of(
+                SseChunk.builder().id("c").model("m").thinking(ThinkingDelta.ofCompatibleHost("Done")).toolCalls(List.of(
                         ToolCallDelta.arguments(0, "\"}"))).finishReason("tool_calls").done(true).build()).iterator());
 
         List<JsonNode> chunks = stream(
@@ -270,28 +273,14 @@ class ThinkingOnChatCompletionsTest {
 
     // -------- Claude --------
 
-    @Test
-    void claudesThinkingIsRedacted_andItsSignatureIsNotShown_plain() throws Exception {
-        redactPii();
-        claude("""
-                {"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-4-5","stop_reason":"end_turn",
-                 "content":[{"type":"thinking","thinking":"The SSN is %s here","signature":"SIGNED"},
-                            {"type":"redacted_thinking","data":"OPAQUE"},{"type":"text","text":"Hello"}],
-                 "usage":{"input_tokens":3,"output_tokens":5}}
-                """.formatted(SSN), MediaType.APPLICATION_JSON);
+    private static final String CLAUDE_ANSWER = """
+            {"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-4-5","stop_reason":"end_turn",
+             "content":[{"type":"thinking","thinking":"The SSN is 123-45-6789 here","signature":"SIGNED"},
+                        {"type":"redacted_thinking","data":"OPAQUE"},{"type":"text","text":"Hello"}],
+             "usage":{"input_tokens":3,"output_tokens":5}}
+            """;
 
-        String body = plain("{\"role\":\"user\",\"content\":\"Hi\"}");
-
-        assertThat(message(body).path("reasoning_content").asText()).contains("[REDACTED_").contains("The SSN is");
-        assertThat(message(body).path("content").asText()).isEqualTo("Hello");
-        assertThat(body).doesNotContain(SSN).doesNotContain("SIGNED").doesNotContain("OPAQUE")
-                .doesNotContain("signature");
-    }
-
-    /** With the rule on, when the stream is held, and with it off, when each chunk goes straight out. */
-    @Test
-    void claudesThinkingIsRedacted_andItsSignatureIsNotShown_streamed() throws Exception {
-        String upstream = """
+    private static final String CLAUDE_STREAM = """
                 event: message_start
                 data: {"type":"message_start","message":{"id":"msg_1","usage":{"input_tokens":3,"output_tokens":0}}}
 
@@ -326,21 +315,272 @@ class ThinkingOnChatCompletionsTest {
                 data: {"type":"message_stop"}
 
                 """;
-        claude(upstream, MediaType.TEXT_EVENT_STREAM);
-        List<JsonNode> open = stream();
-        assertThat(joined(open, "reasoning_content")).isEqualTo("The SSN is " + SSN + " here");
-        assertThat(open.toString()).doesNotContain("SIGNED").doesNotContain("signature");
+
+    /** Claude's thinking stays off this endpoint, whether or not a rule rewrites the answer. */
+    @Test
+    void claudesThinkingIsNotReturnedOnChat_plain() throws Exception {
+        for (boolean redact : List.of(false, true)) {
+            pii.setEnabled(redact);
+            pii.setDefaultAction(PiiAction.REDACT);
+            claude(CLAUDE_ANSWER, MediaType.APPLICATION_JSON);
+
+            assertThat(message(plain("{\"role\":\"user\",\"content\":\"Hi\"}")).toString())
+                    .isEqualTo("{\"role\":\"assistant\",\"content\":\"Hello\"}");
+        }
+    }
+
+    /** With no rule each chunk goes straight out; with one the guard holds the thinking and delivers it later. */
+    @Test
+    void claudesThinkingIsNotReturnedOnChat_streamed() throws Exception {
+        for (boolean redact : List.of(false, true)) {
+            pii.setEnabled(redact);
+            pii.setDefaultAction(PiiAction.REDACT);
+            claude(CLAUDE_STREAM, MediaType.TEXT_EVENT_STREAM);
+
+            List<JsonNode> chunks = stream();
+
+            assertThat(joined(chunks, "content")).isEqualTo("Hello");
+            assertThat(chunks.toString()).doesNotContain("reasoning").doesNotContain("SSN").doesNotContain("SIGNED");
+        }
+    }
+
+    /** What is not returned is still read: hiding the thinking must not hide it from a guardrail. */
+    @Test
+    void aGuardrailStillBlocksThinkingTheClientIsNotShown() throws Exception {
+        blockBannedPhrase();
+        claude(CLAUDE_ANSWER.replace("The SSN is", "The " + BANNED + " is"), MediaType.APPLICATION_JSON);
+        assertThat(mockMvc.perform(chat("{\"role\":\"user\",\"content\":\"Hi\"}", false)).andReturn()
+                .getResponse().getContentAsString()).containsIgnoringCase("guardrail_blocked").doesNotContain("Hello");
+
+        for (Endpoint endpoint : Endpoint.values()) {
+            together(hostAnswer("\"reasoning\":\"The " + BANNED + " is\""), MediaType.APPLICATION_JSON, anything());
+            assertThat(mockMvc.perform(endpoint.call(false)).andReturn().getResponse().getContentAsString())
+                    .as(endpoint + " plain").containsIgnoringCase("guardrail_blocked").doesNotContain("Hello");
+
+            together(hostStream("The forbid", "den plan is"), MediaType.TEXT_EVENT_STREAM, anything());
+            assertThat(streamed(endpoint).toString()).as(endpoint + " streamed").doesNotContain("Hello")
+                    .doesNotContain("forbid");
+        }
+    }
+
+    // -------- a host's thinking on the other endpoints --------
+
+    @Test
+    void aHostsThinkingIsNotReturnedOnMessages_plain() throws Exception {
+        for (boolean redact : List.of(false, true)) {
+            pii.setEnabled(redact);
+            pii.setDefaultAction(PiiAction.REDACT);
+            together(hostAnswer("\"reasoning_content\":\"The SSN is " + SSN + " here\""), MediaType.APPLICATION_JSON,
+                    anything());
+
+            assertThat(whole(Endpoint.MESSAGES).path("content").toString())
+                    .isEqualTo("[{\"type\":\"text\",\"text\":\"Hello\"}]");
+        }
+    }
+
+    /** The events of an answer that never had thinking: the first block is the text, numbered 0. */
+    @Test
+    void aHostsThinkingIsNotReturnedOnMessages_streamed() throws Exception {
+        for (boolean redact : List.of(false, true)) {
+            pii.setEnabled(redact);
+            pii.setDefaultAction(PiiAction.REDACT);
+            together(hostStream("The SSN is 123-4", "5-6789 here"), MediaType.TEXT_EVENT_STREAM, anything());
+
+            List<JsonNode> events = streamed(Endpoint.MESSAGES);
+
+            assertThat(events).extracting(e -> e.path("type").asText()).as("redact " + redact).containsExactly(
+                    "message_start", "ping", "content_block_start", "content_block_delta", "content_block_stop",
+                    "message_delta", "message_stop");
+            assertThat(blocks(events)).containsExactly("0 start text", "0 text_delta", "0 stop");
+            assertThat(events.get(3).at("/delta/text").asText()).isEqualTo("Hello");
+        }
+    }
+
+    /** Thinking before, between and after the blocks that are sent leaves no gap in their numbers. */
+    @Test
+    void blockIndexesHaveNoGapWhereAHostsThinkingWas() throws Exception {
+        String upstream = """
+                data: {"id":"c","model":"m","choices":[{"index":0,"delta":{"reasoning_content":"One"}}]}
+
+                data: {"id":"c","model":"m","choices":[{"index":0,"delta":{"content":"Hel"}}]}
+
+                data: {"id":"c","model":"m","choices":[{"index":0,"delta":{"reasoning_content":"Two"}}]}
+
+                data: {"id":"c","model":"m","choices":[{"index":0,"delta":{"content":"lo"}}]}
+
+                data: {"id":"c","model":"m","choices":[{"index":0,"delta":{"reasoning_content":"Three"}}]}
+
+                data: {"id":"c","model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"read","arguments":"{}"}}]}}]}
+
+                data: {"id":"c","model":"m","choices":[{"index":0,"delta":{"reasoning_content":"Four"}}]}
+
+                data: {"id":"c","model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"id":"call_2","type":"function","function":{"name":"list","arguments":"{}"}}]}}]}
+
+                data: {"id":"c","model":"m","choices":[{"index":0,"delta":{"reasoning_content":"Five"},"finish_reason":"tool_calls"}]}
+
+                data: [DONE]
+
+                """;
+        together(upstream, MediaType.TEXT_EVENT_STREAM, anything());
+        assertThat(blocks(streamed(Endpoint.MESSAGES))).containsExactly(
+                "0 start text", "0 text_delta", "0 text_delta", "0 stop",
+                "1 start tool_use", "1 input_json_delta", "1 stop",
+                "2 start tool_use", "2 input_json_delta", "2 stop");
 
         redactPii();
-        claude(upstream, MediaType.TEXT_EVENT_STREAM);
-        List<JsonNode> held = stream();
-        assertThat(joined(held, "reasoning_content")).contains("[REDACTED_").contains("The SSN is")
-                .doesNotContain("123-4").doesNotContain("5-6789");
-        assertThat(joined(held, "content")).isEqualTo("Hello");
-        assertThat(held.toString()).doesNotContain("SIGNED").doesNotContain("signature");
+        together(upstream, MediaType.TEXT_EVENT_STREAM, anything());
+        List<String> held = blocks(streamed(Endpoint.MESSAGES));
+        assertThat(held).filteredOn(b -> b.contains("start"))
+                .containsExactly("0 start text", "1 start tool_use", "2 start tool_use");
+        assertThat(held).filteredOn(b -> b.contains("stop")).containsExactly("0 stop", "1 stop", "2 stop");
+    }
+
+    /** An answer that was all thinking has no content block at all, rather than an empty one. */
+    @Test
+    void aStreamOfAHostsThinkingAloneHasNoBlockOnMessages() throws Exception {
+        together("""
+                data: {"id":"c","model":"m","choices":[{"index":0,"delta":{"reasoning_content":"Cut off"}}]}
+
+                data: {"id":"c","model":"m","choices":[{"index":0,"delta":{},"finish_reason":"length"}]}
+
+                data: [DONE]
+
+                """, MediaType.TEXT_EVENT_STREAM, anything());
+
+        assertThat(streamed(Endpoint.MESSAGES)).extracting(e -> e.path("type").asText())
+                .containsExactly("message_start", "ping", "message_delta", "message_stop");
+    }
+
+    @Test
+    void aHostsThinkingIsNotReturnedOnGemini() throws Exception {
+        for (boolean redact : List.of(false, true)) {
+            pii.setEnabled(redact);
+            pii.setDefaultAction(PiiAction.REDACT);
+            together(hostAnswer("\"reasoning_content\":\"The SSN is " + SSN + " here\""), MediaType.APPLICATION_JSON,
+                    anything());
+            assertThat(whole(Endpoint.GEMINI).at("/candidates/0/content/parts").toString())
+                    .isEqualTo("[{\"text\":\"Hello\"}]");
+
+            together(hostStream("The SSN is 123-4", "5-6789 here"), MediaType.TEXT_EVENT_STREAM, anything());
+            List<JsonNode> events = streamed(Endpoint.GEMINI);
+            assertThat(events).extracting(e -> e.at("/candidates/0/content/parts").toString())
+                    .as("a held answer comes with the finish; redact " + redact)
+                    .isEqualTo(redact ? List.of("[{\"text\":\"Hello\"}]") : List.of("[{\"text\":\"Hello\"}]", "[]"));
+        }
+    }
+
+    @Test
+    void aHostsThinkingIsNotReturnedOnResponses() throws Exception {
+        for (boolean redact : List.of(false, true)) {
+            pii.setEnabled(redact);
+            pii.setDefaultAction(PiiAction.REDACT);
+            together(hostAnswer("\"reasoning_content\":\"Let me think\""), MediaType.APPLICATION_JSON, anything());
+            JsonNode answer = whole(Endpoint.RESPONSES);
+            assertThat(answer.path("output")).hasSize(1);
+            assertThat(answer.at("/output/0/content/0/text").asText()).isEqualTo("Hello");
+            assertThat(answer.toString()).doesNotContain("Let me");
+
+            together(hostStream("Let me", " think"), MediaType.TEXT_EVENT_STREAM, anything());
+            List<JsonNode> events = streamed(Endpoint.RESPONSES);
+            assertThat(events.getLast().path("type").asText()).isEqualTo("response.completed");
+            assertThat(events.getLast().at("/response/output")).hasSize(1);
+            assertThat(events.toString()).contains("Hello").doesNotContain("Let me").doesNotContain("think");
+        }
+    }
+
+    /**
+     * A cache that keeps answers as JSON gives back one that still says who wrote its thinking: a host's is
+     * returned on chat, with the output rules applied again, and Claude's is not. Messages and Gemini requests
+     * are never answered from the cache.
+     */
+    @Test
+    void aCachedAnswerIsReturnedAsAFreshOneIs() throws Exception {
+        java.util.concurrent.atomic.AtomicReference<String> stored = new java.util.concurrent.atomic.AtomicReference<>();
+        doAnswer(i -> {
+            stored.set(JsonMapper.instance().writeValueAsString(i.getArgument(1)));
+            return null;
+        }).when(responseCache).put(any(), any());
+
+        together(hostAnswer("\"reasoning_content\":\"The SSN is " + SSN + " here\""), MediaType.APPLICATION_JSON,
+                anything());
+        plain("{\"role\":\"user\",\"content\":\"Hi\"}");
+        when(responseCache.get(any())).thenAnswer(
+                i -> Optional.of(JsonMapper.instance().readValue(stored.get(), ChatResponse.class)));
+
+        assertThat(message(plain("{\"role\":\"user\",\"content\":\"Hi\"}")).path("reasoning_content").asText())
+                .isEqualTo("The SSN is " + SSN + " here");
+        assertThat(whole(Endpoint.RESPONSES).toString()).contains("Hello").doesNotContain("SSN");
+        redactPii();
+        assertThat(message(plain("{\"role\":\"user\",\"content\":\"Hi\"}")).path("reasoning_content").asText())
+                .contains("[REDACTED_").contains("The SSN is").doesNotContain(SSN);
+
+        pii.setEnabled(false);
+        when(responseCache.get(any())).thenReturn(Optional.empty());
+        claude(CLAUDE_ANSWER, MediaType.APPLICATION_JSON);
+        plain("{\"role\":\"user\",\"content\":\"Hi\"}");
+        when(responseCache.get(any())).thenAnswer(
+                i -> Optional.of(JsonMapper.instance().readValue(stored.get(), ChatResponse.class)));
+        assertThat(message(plain("{\"role\":\"user\",\"content\":\"Hi\"}")).has("reasoning_content")).isFalse();
+        assertThat(stored.get()).as("the cached answer did hold it").contains("SIGNED");
     }
 
     // -------- helpers --------
+
+    /** The endpoints that do not return a host's thinking. */
+    private enum Endpoint {
+        MESSAGES, GEMINI, RESPONSES;
+
+        org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder call(boolean stream) {
+            var request = switch (this) {
+                case MESSAGES -> post("/v1/messages").header("anthropic-version", "2023-06-01")
+                        .content("{\"model\": \"together/m\", \"max_tokens\": 100, "
+                        + "\"stream\": " + stream + ", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}");
+                case GEMINI -> post("/v1/gemini/v1beta/models/m:" + (stream ? "streamGenerateContent" : "generateContent"))
+                        .content("{\"contents\": [{\"role\": \"user\", \"parts\": [{\"text\": \"Hi\"}]}]}");
+                case RESPONSES -> post("/v1/responses").content(
+                        "{\"model\": \"together/m\", \"input\": \"Hi\", \"stream\": " + stream + "}");
+            };
+            if (this == GEMINI && stream) {
+                request.queryParam("alt", "sse");
+            }
+            return request.contentType(MediaType.APPLICATION_JSON);
+        }
+    }
+
+    private JsonNode whole(Endpoint endpoint) throws Exception {
+        String body = mockMvc.perform(endpoint.call(false)).andExpect(status().isOk()).andReturn()
+                .getResponse().getContentAsString();
+        return JsonMapper.instance().readTree(withoutTheFlag(body));
+    }
+
+    /** Every event's data, in order. */
+    private List<JsonNode> streamed(Endpoint endpoint) throws Exception {
+        MvcResult started = mockMvc.perform(endpoint.call(true)).andExpect(request().asyncStarted()).andReturn();
+        String body = mockMvc.perform(asyncDispatch(started)).andReturn().getResponse().getContentAsString();
+        List<JsonNode> events = new ArrayList<>();
+        for (String line : withoutTheFlag(body).split("\n")) {
+            if (line.startsWith("data:") && !line.contains("[DONE]")) {
+                events.add(JsonMapper.instance().readTree(line.substring(5)));
+            }
+        }
+        return events;
+    }
+
+    /** The Messages stream's content block events, as "index what". */
+    private static List<String> blocks(List<JsonNode> events) {
+        return events.stream().filter(e -> e.path("type").asText().startsWith("content_block")).map(e ->
+                e.path("index").asInt(-1) + " " + switch (e.path("type").asText()) {
+                    case "content_block_start" -> "start " + e.at("/content_block/type").asText();
+                    case "content_block_delta" -> e.at("/delta/type").asText();
+                    default -> "stop";
+                }).toList();
+    }
+
+    /** Who wrote the thinking is for the gateway alone, so no body a client gets may name it. */
+    private static String withoutTheFlag(String body) {
+        assertThat(body).doesNotContainIgnoringCase("compatibleHost");
+        return body;
+    }
 
     private void redactPii() {
         pii.setEnabled(true);
@@ -407,8 +647,8 @@ class ThinkingOnChatCompletionsTest {
     }
 
     private String plain(String messages) throws Exception {
-        return mockMvc.perform(chat(messages, false)).andExpect(status().isOk()).andReturn()
-                .getResponse().getContentAsString();
+        return withoutTheFlag(mockMvc.perform(chat(messages, false)).andExpect(status().isOk()).andReturn()
+                .getResponse().getContentAsString());
     }
 
     private static JsonNode message(String body) throws Exception {
@@ -430,7 +670,7 @@ class ThinkingOnChatCompletionsTest {
                 chunks.add(JsonMapper.instance().readTree(line.substring(5)));
             }
         }
-        assertThat(body).contains("[DONE]");
+        assertThat(withoutTheFlag(body)).contains("[DONE]");
         return chunks;
     }
 

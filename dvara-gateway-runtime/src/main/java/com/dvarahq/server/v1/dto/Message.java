@@ -41,8 +41,8 @@ public class Message {
     private Object content;
 
     /**
-     * The model's thinking, on a response that has any. Accepted and ignored on a request, so a client can send
-     * an earlier answer back as it came.
+     * An OpenAI-compatible host's thinking, on a response that has any. Accepted and ignored on a request, so a
+     * client can send an earlier answer back as it came.
      */
     @JsonProperty("reasoning_content")
     private Object reasoningContent;

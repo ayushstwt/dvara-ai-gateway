@@ -63,7 +63,7 @@ public class ChatCompletionChunkResponse {
     public static class Delta {
         private String role;
         private String content;
-        /** A slice of the model's thinking; absent when the chunk carries none. */
+        /** A slice of an OpenAI-compatible host's thinking; absent when the chunk carries none. */
         @JsonProperty("reasoning_content")
         private String reasoningContent;
         /**

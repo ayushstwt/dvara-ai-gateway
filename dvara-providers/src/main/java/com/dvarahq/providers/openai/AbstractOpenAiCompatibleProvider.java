@@ -496,8 +496,8 @@ public abstract class AbstractOpenAiCompatibleProvider extends AbstractLlmProvid
                 : request.getTools().stream().filter(com.dvarahq.core.model.ToolDefinition::isCustom)
                         .map(com.dvarahq.core.model.ToolDefinition::getName)
                         .collect(Collectors.toSet());
-        // This provider's own answers can hold unsigned thinking, so a caller that sends one back is not refused.
-        List<Map<String, Object>> messages = request.withoutUnsignedThinking().getMessages().stream()
+        // This provider's own answers can hold thinking, so a caller that sends one back is not refused.
+        List<Map<String, Object>> messages = request.withoutHostThinking().getMessages().stream()
                 .map(m -> serializeMessage(m, customTools))
                 .collect(Collectors.toList());
 
@@ -618,7 +618,7 @@ public abstract class AbstractOpenAiCompatibleProvider extends AbstractLlmProvid
                 .map(b -> switch (b) {
                     case ContentBlock.TextBlock tb -> (Object) Map.of("type", "text", "text", tb.text());
                     case ContentBlock.ImageBlock ib -> Map.of("type", "image_url", "image_url", imageUrl(ib));
-                    // Signed thinking is Anthropic's alone; the dispatcher never sends it here.
+                    // Only an Anthropic provider takes thinking; the dispatcher never sends it here.
                     case ContentBlock.ThinkingBlock _, ContentBlock.RedactedThinkingBlock _ ->
                             throw new GatewayException("UNSUPPORTED_CAPABILITY",
                                     name() + " cannot take extended thinking; only an Anthropic provider can.");
@@ -693,9 +693,9 @@ public abstract class AbstractOpenAiCompatibleProvider extends AbstractLlmProvid
         String thinking = OpenAiCompatibleStreamDecoder.thinkingText(m.getReasoningContent(), m.getReasoning());
         MultimodalMessage.MultimodalMessageBuilder builder = MultimodalMessage.builder()
                 .role(m.getRole() != null ? m.getRole() : "assistant")
-                // Thinking first, as the model wrote it. These hosts sign nothing.
+                // Thinking first, as the model wrote it.
                 .content(thinking == null ? List.of(answer)
-                        : List.of(new ContentBlock.ThinkingBlock(thinking, null), answer));
+                        : List.of(ContentBlock.ThinkingBlock.ofCompatibleHost(thinking), answer));
         if (m.getToolCalls() != null && !m.getToolCalls().isEmpty()) {
             builder.toolCalls(m.getToolCalls().stream()
                     .map(tc -> tc.getCustom() != null

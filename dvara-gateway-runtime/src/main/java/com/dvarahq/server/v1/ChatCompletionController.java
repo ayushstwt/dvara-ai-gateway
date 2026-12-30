@@ -275,8 +275,8 @@ public class ChatCompletionController {
                         reportedUsage.set(chunk.getUsage());
                     }
                     // Thinking is output the upstream charges for, so it counts in that estimate too.
-                    if (thinkingOf(chunk) != null) {
-                        outputAccumulator.append(thinkingOf(chunk));
+                    if (chunk.getThinking() != null && chunk.getThinking().text() != null) {
+                        outputAccumulator.append(chunk.getThinking().text());
                     }
                     if (chunk.getDelta() != null) {
                         outputAccumulator.append(chunk.getDelta());
@@ -510,9 +510,10 @@ public class ChatCompletionController {
         return toChunkResponse(chunk, firstChunk, new CustomCalls(java.util.Set.of()));
     }
 
-    /** The thinking text on a chunk, or null. A signature and redacted thinking have no place in this API. */
+    /** The thinking text this API returns from a chunk, or null: only an OpenAI-compatible host's. */
     private static String thinkingOf(SseChunk chunk) {
-        String text = chunk.getThinking() == null ? null : chunk.getThinking().text();
+        String text = chunk.getThinking() == null || !chunk.getThinking().fromCompatibleHost()
+                ? null : chunk.getThinking().text();
         return text == null || text.isEmpty() ? null : text;
     }
 
@@ -871,8 +872,10 @@ public class ChatCompletionController {
                 .filter(b -> b instanceof ContentBlock.TextBlock)
                 .map(b -> ((ContentBlock.TextBlock) b).text())
                 .collect(Collectors.joining("\n"));
+        // Only an OpenAI-compatible host's thinking is returned here, not Claude's.
         String thinking = msg.getContent() == null ? "" : msg.getContent().stream()
-                .filter(b -> b instanceof ContentBlock.ThinkingBlock t && t.thinking() != null && !t.thinking().isEmpty())
+                .filter(b -> b instanceof ContentBlock.ThinkingBlock t && t.fromCompatibleHost()
+                        && t.thinking() != null && !t.thinking().isEmpty())
                 .map(b -> ((ContentBlock.ThinkingBlock) b).thinking())
                 .collect(Collectors.joining("\n"));
         Message.MessageBuilder builder = Message.builder().role(msg.getRole()).content(text)

@@ -244,7 +244,7 @@ public final class OpenAiCompatibleStreamDecoder implements Iterator<SseChunk>, 
                 .upstreamModel(chunk.getModel())
                 .systemFingerprint(chunk.getSystemFingerprint())
                 .delta(delta)
-                .thinking(thinking == null ? null : ThinkingDelta.text(0, thinking))
+                .thinking(thinking == null ? null : ThinkingDelta.ofCompatibleHost(thinking))
                 .toolCalls(toolCalls)
                 .finishReason(finishReason)
                 .done(false)   // the terminal chunk is decided in advance()

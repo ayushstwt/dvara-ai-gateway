@@ -396,6 +396,18 @@ class GeminiControllerTest {
         assertThat(events.get(1).at("/candidates/0/content/parts/0/text").asText()).isEqualTo("It printed [REDACTED].");
     }
 
+    /** A held Gemini thought may have no signature. It is Gemini's own all the same, and is still written. */
+    @Test
+    void aHeldStreamKeepsGeminisOwnUnsignedThought() throws Exception {
+        when(dispatcher.streamChat(any())).thenReturn(List.of(
+                SseChunk.builder().id("g").thinking(com.dvarahq.core.model.ThinkingDelta.text(0, "Hm")).build(),
+                SseChunk.builder().id("g").delta("Done.").finishReason("stop").done(true).build()).iterator());
+        when(streamingResponseEnforcer.wrap(any(), any(), any())).thenAnswer(inv -> new Held(inv.getArgument(0)));
+
+        assertThat(events(stream(CLI_TURN)).get(0).at("/candidates/0/content/parts").toString())
+                .isEqualTo("[{\"text\":\"Hm\",\"thought\":true}]");
+    }
+
     /** Without a hold, Gemini's own event carries those parts, so they are not written twice. */
     @Test
     void anUnheldStreamSendsThePartsOnceInGeminisOwnEvent() throws Exception {

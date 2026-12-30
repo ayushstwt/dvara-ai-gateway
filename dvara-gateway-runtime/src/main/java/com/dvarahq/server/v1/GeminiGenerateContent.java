@@ -238,7 +238,11 @@ public final class GeminiGenerateContent {
             MultimodalMessage msg = choice.getMessage();
             if (msg != null && msg.getContent() != null) {
                 for (ContentBlock b : msg.getContent()) {
-                    if (b instanceof ContentBlock.ThinkingBlock t && t.thinking() != null && !t.thinking().isEmpty()) {
+                    if (b instanceof ContentBlock.ThinkingBlock t) {
+                        // An OpenAI-compatible host's thinking is returned on /v1/chat/completions only.
+                        if (t.fromCompatibleHost() || t.thinking() == null || t.thinking().isEmpty()) {
+                            continue;
+                        }
                         parts.add(thought(t.thinking(), t.signature()));
                     } else if (b instanceof ContentBlock.TextBlock t && t.text() != null && !t.text().isEmpty()) {
                         parts.add(map("text", t.text()));

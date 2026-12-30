@@ -34,6 +34,7 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.content;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
@@ -167,20 +168,20 @@ class TogetherProviderTest {
                 .messages(List.of(MultimodalMessage.user("Hi"))).build());
 
         assertThat(response.getChoices().get(0).getMessage().getContent())
-                .filteredOn(ContentBlock.ThinkingBlock.class::isInstance)
-                .extracting(b -> ((ContentBlock.ThinkingBlock) b).thinking())
-                .containsExactly("Let me think");
+                .contains(ContentBlock.ThinkingBlock.ofCompatibleHost("Let me think"));
     }
 
     /** An application that calls the provider itself can send the answer back as it got it. */
     @Test
     void anAnswerWithThinkingCanBeSentBack() {
         server.expect(requestTo(BASE_URL + "/chat/completions"))
-                .andExpect(jsonPath("$.messages.length()").value(3))
-                .andExpect(jsonPath("$.messages[1].content").value("hi"))
+                .andExpect(content().json("""
+                        {"model": "m", "messages": [{"role": "user", "content": "Hi"},
+                          {"role": "assistant", "content": "hi"}, {"role": "user", "content": "Again"}]}
+                        """, org.springframework.test.json.JsonCompareMode.STRICT))
                 .andRespond(withSuccess(ANSWER, MediaType.APPLICATION_JSON));
         MultimodalMessage answer = MultimodalMessage.builder().role("assistant").content(List.of(
-                new ContentBlock.ThinkingBlock("Let me think", null), new ContentBlock.TextBlock("hi"))).build();
+                ContentBlock.ThinkingBlock.ofCompatibleHost("Let me think"), new ContentBlock.TextBlock("hi"))).build();
 
         provider.chat(ChatRequest.builder().model("together/m").messages(List.of(
                 MultimodalMessage.user("Hi"), answer, MultimodalMessage.user("Again"))).build());
