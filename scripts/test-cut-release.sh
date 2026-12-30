@@ -18,7 +18,8 @@ FAILED=0
 
 pass() { echo "  ok   $*"; }
 bad()  { echo "  FAIL $*"; FAILED=1; }
-check() { if eval "$2"; then pass "$1"; else bad "$1"; fi; }
+# In a subshell, so that an `exit` inside a check ends that check and not the whole test.
+check() { if (eval "$2"); then pass "$1"; else bad "$1"; fi; }
 
 # ------------------------------------------------------------- the stand-in gh --
 mkdir -p "$WORK/bin"
@@ -112,7 +113,11 @@ cut() {
      scripts/cut-release.sh "$@") > "$d/out.log" 2>&1
 }
 unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
+# A case that needs one of these sets it itself, whatever the caller's shell exports.
+unset PUBLISH_TO_CENTRAL CENTRAL_BUDGET_OVERRIDE CENTRAL_RELEASES_THIS_MONTH
 refs() { git --git-dir="$1/origin.git" for-each-ref --format='%(refname) %(objectname)'; }
+# after <dir>: the closing message, which says where release.yml publishes.
+after() { sed -n '/^== After$/,$p' "$1/out.log"; }
 pomver() { git --git-dir="$1/origin.git" show "$2:pom.xml" | ownver; }
 
 # ----------------------------------------------------------------------- cases --
@@ -180,17 +185,24 @@ check "nothing is tagged" '! git --git-dir="$d/origin.git" show-ref -q --tags "$
 check "says main moved" 'grep -q "main moved" "$d/out.log"'
 check "no second pull request" '[ ! -f "$d/stub/pr-102.head" ]'
 
-echo "case: a month whose Maven Central budget is used up"
+echo "case: a month whose Maven Central budget is used up falls back to GitHub Packages"
 d="$(fresh budget)"; before="$(refs "$d")"
-CENTRAL_RELEASES_THIS_MONTH=4 cut "$d" "$X"; rc=$?
-check "plan says it would refuse" '[ "$rc" = 0 ] && grep -q "WOULD REFUSE: this month already has 4 releases on Maven Central" "$d/out.log"'
-CENTRAL_RELEASES_THIS_MONTH=4 cut "$d" "$X" --execute; rc=$?
-check "--execute refuses" '[ "$rc" != 0 ] && grep -q "refused: this month already has 4 releases" "$d/out.log"'
-check "nothing reached origin" '[ "$(refs "$d")" = "$before" ]'
-CENTRAL_RELEASES_THIS_MONTH=4 cut "$d" "$X" --rc 1; rc=$?
-check "a candidate is not counted: it is not published to Central" '[ "$rc" = 0 ] && grep -q "not published to Maven Central" "$d/out.log" && ! grep -q "WOULD REFUSE: this month" "$d/out.log"'
-CENTRAL_RELEASES_THIS_MONTH=4 CENTRAL_BUDGET_OVERRIDE="a fix that cannot wait" cut "$d" "$X"; rc=$?
-check "the override passes the budget check, as release.yml's does" '[ "$rc" = 0 ] && grep -q "over the budget: CENTRAL_BUDGET_OVERRIDE is set (a fix that cannot wait)" "$d/out.log" && ! grep -q "WOULD REFUSE: this month" "$d/out.log"'
+over_warned() { grep -q "WARNING: this month already has 4 releases on Maven Central" "$d/out.log" && grep -q "release.yml will publish $X to GitHub Packages only" "$d/out.log"; }
+packages_only() { after "$d" | grep -q "publishes $X to GitHub Packages, pushes the image" && ! after "$d" | grep -q "Maven Central"; }
+PUBLISH_TO_CENTRAL=true CENTRAL_RELEASES_THIS_MONTH=4 cut "$d" "$X"; rc=$?
+check "plan exits 0 and would refuse nothing" '[ "$rc" = 0 ] && ! grep -q "WOULD REFUSE" "$d/out.log"'
+check "plan warns that it goes to GitHub Packages only" 'over_warned'
+check "the plan's final message does not claim Maven Central" 'packages_only'
+PUBLISH_TO_CENTRAL=true CENTRAL_RELEASES_THIS_MONTH=4 cut "$d" "$X" --rc 1; rc=$?
+check "a candidate is not counted: it is not published to Central" '[ "$rc" = 0 ] && grep -q "published to neither GitHub Packages nor Maven Central" "$d/out.log" && ! grep -qE "WARNING|WOULD REFUSE|Maven Central releases this month" "$d/out.log"'
+PUBLISH_TO_CENTRAL=true CENTRAL_RELEASES_THIS_MONTH=4 CENTRAL_BUDGET_OVERRIDE="a fix that cannot wait" cut "$d" "$X"; rc=$?
+check "the override passes the budget check without the warning, as release.yml's does" '[ "$rc" = 0 ] && grep -q "over the budget: CENTRAL_BUDGET_OVERRIDE is set (a fix that cannot wait)" "$d/out.log" && ! grep -qE "WARNING|WOULD REFUSE" "$d/out.log" && after "$d" | grep -q "GitHub Packages and Maven Central"'
+check "no plan reached origin" '[ "$(refs "$d")" = "$before" ]'
+PUBLISH_TO_CENTRAL=true CENTRAL_RELEASES_THIS_MONTH=4 cut "$d" "$X" --execute; rc=$?
+[ "$rc" = 0 ] || sed 's/^/     /' "$d/out.log" | tail -30
+check "--execute exits 0 and tags $X" '[ "$rc" = 0 ] && [ "$(pomver "$d" "refs/tags/$X")" = "$X" ]'
+check "--execute warns that it goes to GitHub Packages only" 'over_warned'
+check "the final message of --execute does not claim Maven Central" 'packages_only'
 
 echo "case: the script never pushes to main"
 check "no push to main was attempted in any case" '! grep -rq "push declined" "$WORK"/*/out.log'
