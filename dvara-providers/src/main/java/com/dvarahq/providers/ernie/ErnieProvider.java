@@ -193,6 +193,10 @@ public class ErnieProvider extends AbstractOpenAiCompatibleProvider {
             throw new GatewayException("UNSUPPORTED_CAPABILITY",
                     "ERNIE's access-token mode has no embeddings; use the api-key mode");
         }
+        if (request.getDimensions() != null) {
+            throw new GatewayException("UNSUPPORTED_CAPABILITY",
+                    "ERNIE cannot choose the vector size of an embedding; leave out dimensions");
+        }
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", request.getModel());
         body.put("input", request.getInput());
