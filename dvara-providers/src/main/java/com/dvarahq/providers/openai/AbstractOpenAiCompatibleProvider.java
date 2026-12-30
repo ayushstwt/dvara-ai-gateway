@@ -496,7 +496,8 @@ public abstract class AbstractOpenAiCompatibleProvider extends AbstractLlmProvid
                 : request.getTools().stream().filter(com.dvarahq.core.model.ToolDefinition::isCustom)
                         .map(com.dvarahq.core.model.ToolDefinition::getName)
                         .collect(Collectors.toSet());
-        List<Map<String, Object>> messages = request.getMessages().stream()
+        // This provider's own answers can hold thinking, so a caller that sends one back is not refused.
+        List<Map<String, Object>> messages = request.withoutHostThinking().getMessages().stream()
                 .map(m -> serializeMessage(m, customTools))
                 .collect(Collectors.toList());
 
@@ -688,9 +689,13 @@ public abstract class AbstractOpenAiCompatibleProvider extends AbstractLlmProvid
     }
 
     private MultimodalMessage toAssistantMessage(OaiChatResponse.OaiMessage m) {
+        ContentBlock answer = new ContentBlock.TextBlock(m.getContent() != null ? m.getContent() : "");
+        String thinking = OpenAiCompatibleStreamDecoder.thinkingText(m.getReasoningContent(), m.getReasoning());
         MultimodalMessage.MultimodalMessageBuilder builder = MultimodalMessage.builder()
                 .role(m.getRole() != null ? m.getRole() : "assistant")
-                .content(List.of(new ContentBlock.TextBlock(m.getContent() != null ? m.getContent() : "")));
+                // Thinking first, as the model wrote it.
+                .content(thinking == null ? List.of(answer)
+                        : List.of(ContentBlock.ThinkingBlock.ofCompatibleHost(thinking), answer));
         if (m.getToolCalls() != null && !m.getToolCalls().isEmpty()) {
             builder.toolCalls(m.getToolCalls().stream()
                     .map(tc -> tc.getCustom() != null
@@ -736,6 +741,9 @@ public abstract class AbstractOpenAiCompatibleProvider extends AbstractLlmProvid
         static class OaiMessage {
             private String role;
             private String content;
+            /** Objects, not strings: a host that sends another shape here must not fail the answer. */
+            @JsonProperty("reasoning_content") private Object reasoningContent;
+            private Object reasoning;
             @JsonProperty("tool_calls") private List<OaiToolCall> toolCalls;
         }
 

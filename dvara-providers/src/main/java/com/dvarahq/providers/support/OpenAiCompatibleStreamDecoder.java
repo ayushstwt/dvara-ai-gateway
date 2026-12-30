@@ -19,6 +19,7 @@ import com.dvarahq.core.exception.GatewayException;
 import com.dvarahq.core.model.ChatResponse;
 import com.dvarahq.core.model.ReleasableUpstream;
 import com.dvarahq.core.model.SseChunk;
+import com.dvarahq.core.model.ThinkingDelta;
 import com.dvarahq.core.model.ToolCallDelta;
 import com.dvarahq.core.util.JsonMapper;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
@@ -44,6 +45,8 @@ import java.util.NoSuchElementException;
  * <p>What it does with each {@code data:} line:</p>
  * <ul>
  *   <li><b>Text</b> — {@code choices[0].delta.content} becomes the chunk's delta.</li>
+ *   <li><b>Thinking</b> — {@code reasoning_content} or {@code reasoning} on the delta becomes the chunk's
+ *       thinking, never its text ({@link #thinkingText}).</li>
  *   <li><b>Tool calls</b> — every entry of {@code choices[0].delta.tool_calls[]} becomes a
  *       {@link ToolCallDelta}. The provider's {@code index} is normalised to a consecutive, zero-based
  *       position in order of first appearance; an upstream that omits it is keyed by the call id, and
@@ -191,17 +194,32 @@ public final class OpenAiCompatibleStreamDecoder implements Iterator<SseChunk>, 
 
     private static boolean carriesContent(SseChunk chunk) {
         return (chunk.getDelta() != null && !chunk.getDelta().isEmpty())
-                || (chunk.getToolCalls() != null && !chunk.getToolCalls().isEmpty());
+                || (chunk.getToolCalls() != null && !chunk.getToolCalls().isEmpty())
+                || chunk.getThinking() != null;
+    }
+
+    /**
+     * The thinking text of a message or a delta, or null when it has none. Hosts name it
+     * {@code reasoning_content} or {@code reasoning}; one that sends both sends the same text twice, so it is
+     * read once. A value that is not text is not read.
+     */
+    public static String thinkingText(Object reasoningContent, Object reasoning) {
+        if (reasoningContent instanceof String text && !text.isEmpty()) {
+            return text;
+        }
+        return reasoning instanceof String text && !text.isEmpty() ? text : null;
     }
 
     private SseChunk map(StreamChunk chunk) {
         String delta = null;
+        String thinking = null;
         String finishReason = null;
         List<ToolCallDelta> toolCalls = null;
         if (chunk.getChoices() != null && !chunk.getChoices().isEmpty()) {
             StreamChunk.Choice choice = chunk.getChoices().get(0);
             if (choice.getDelta() != null) {
                 delta = choice.getDelta().getContent();
+                thinking = thinkingText(choice.getDelta().getReasoningContent(), choice.getDelta().getReasoning());
                 toolCalls = toolCalls(choice.getDelta().getToolCalls());
             }
             finishReason = choice.getFinishReason();
@@ -226,6 +244,7 @@ public final class OpenAiCompatibleStreamDecoder implements Iterator<SseChunk>, 
                 .upstreamModel(chunk.getModel())
                 .systemFingerprint(chunk.getSystemFingerprint())
                 .delta(delta)
+                .thinking(thinking == null ? null : ThinkingDelta.ofCompatibleHost(thinking))
                 .toolCalls(toolCalls)
                 .finishReason(finishReason)
                 .done(false)   // the terminal chunk is decided in advance()
@@ -360,6 +379,9 @@ public final class OpenAiCompatibleStreamDecoder implements Iterator<SseChunk>, 
         static class Delta {
             private String role;
             private String content;
+            /** Objects, not strings: a host that sends another shape here must not fail the stream. */
+            @JsonProperty("reasoning_content") private Object reasoningContent;
+            private Object reasoning;
             @JsonProperty("tool_calls") private List<ToolCall> toolCalls;
         }
 

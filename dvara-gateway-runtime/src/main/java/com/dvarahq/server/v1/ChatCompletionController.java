@@ -274,6 +274,10 @@ public class ChatCompletionController {
                     if (chunk.getUsage() != null) {
                         reportedUsage.set(chunk.getUsage());
                     }
+                    // Thinking is output the upstream charges for, so it counts in that estimate too.
+                    if (chunk.getThinking() != null && chunk.getThinking().text() != null) {
+                        outputAccumulator.append(chunk.getThinking().text());
+                    }
                     if (chunk.getDelta() != null) {
                         outputAccumulator.append(chunk.getDelta());
                     }
@@ -305,7 +309,7 @@ public class ChatCompletionController {
                         emitter.send(SseEmitter.event().data(JsonMapper.instance().writeValueAsString(
                                 customCalls.inputs(chunk, firstChunk)), MediaType.APPLICATION_JSON));
                         firstChunk = false;
-                        chunkResponse = toChunkResponse(chunk.toBuilder().delta(null).toolCalls(null).build(),
+                        chunkResponse = toChunkResponse(chunk.toBuilder().delta(null).thinking(null).toolCalls(null).build(),
                                 firstChunk, customCalls);
                     } else if (flush) {
                         chunkResponse = toChunkResponse(chunk, firstChunk, customCalls);
@@ -506,6 +510,13 @@ public class ChatCompletionController {
         return toChunkResponse(chunk, firstChunk, new CustomCalls(java.util.Set.of()));
     }
 
+    /** The thinking text this API returns from a chunk, or null: only an OpenAI-compatible host's. */
+    private static String thinkingOf(SseChunk chunk) {
+        String text = chunk.getThinking() == null || !chunk.getThinking().fromCompatibleHost()
+                ? null : chunk.getThinking().text();
+        return text == null || text.isEmpty() ? null : text;
+    }
+
     /** The chunk in OpenAI's shape, or null when everything it carried is held. */
     private ChatCompletionChunkResponse toChunkResponse(SseChunk chunk, boolean firstChunk, CustomCalls customCalls) {
         List<ChatCompletionChunkResponse.ToolCallDelta> calls = null;
@@ -517,8 +528,8 @@ public class ChatCompletionController {
             }
             if (calls.isEmpty()) {
                 calls = null;
-                if ((chunk.getDelta() == null || chunk.getDelta().isEmpty()) && chunk.getFinishReason() == null
-                        && !chunk.isDone()) {
+                if ((chunk.getDelta() == null || chunk.getDelta().isEmpty()) && thinkingOf(chunk) == null
+                        && chunk.getFinishReason() == null && !chunk.isDone()) {
                     return null;
                 }
             }
@@ -526,6 +537,7 @@ public class ChatCompletionController {
         ChatCompletionChunkResponse.Delta delta = ChatCompletionChunkResponse.Delta.builder()
                 .role(firstChunk ? "assistant" : null)
                 .content(chunk.getDelta())
+                .reasoningContent(thinkingOf(chunk))
                 .toolCalls(calls)
                 .build();
 
@@ -860,7 +872,14 @@ public class ChatCompletionController {
                 .filter(b -> b instanceof ContentBlock.TextBlock)
                 .map(b -> ((ContentBlock.TextBlock) b).text())
                 .collect(Collectors.joining("\n"));
-        Message.MessageBuilder builder = Message.builder().role(msg.getRole()).content(text);
+        // Only an OpenAI-compatible host's thinking is returned here, not Claude's.
+        String thinking = msg.getContent() == null ? "" : msg.getContent().stream()
+                .filter(b -> b instanceof ContentBlock.ThinkingBlock t && t.fromCompatibleHost()
+                        && t.thinking() != null && !t.thinking().isEmpty())
+                .map(b -> ((ContentBlock.ThinkingBlock) b).thinking())
+                .collect(Collectors.joining("\n"));
+        Message.MessageBuilder builder = Message.builder().role(msg.getRole()).content(text)
+                .reasoningContent(thinking.isEmpty() ? null : thinking);
         // relay the model's tool calls back to the client (OpenAI shape).
         if (msg.getToolCalls() != null && !msg.getToolCalls().isEmpty()) {
             builder.toolCalls(msg.getToolCalls().stream()

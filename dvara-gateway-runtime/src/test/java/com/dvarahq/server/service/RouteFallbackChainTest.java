@@ -661,4 +661,84 @@ class RouteFallbackChainTest {
         assertThat(check.apply(java.util.stream.IntStream.range(0, 6)
                 .mapToObj(i -> new RouteConfig.FallbackTarget("p" + i, null)).toList())).contains("at most 5");
     }
+
+    // ── thinking in the history ─────────────────────────────────────────────────────────────
+
+    private static ChatRequest afterThinking(com.dvarahq.core.model.ContentBlock... blocks) {
+        return request("gpt-4o").toBuilder().messages(List.of(MultimodalMessage.user("one"),
+                MultimodalMessage.builder().role("assistant").content(List.of(blocks)).build(),
+                MultimodalMessage.user("two"))).build();
+    }
+
+    /** A host's thinking ties the conversation to no provider: it is left out and any fallback serves. */
+    @Test
+    void aHostsThinkingInTheHistory_isLeftOut_onThePrimaryAndOnAFallback() {
+        LlmProvider openai = provider("openai", "gpt");
+        LlmProvider mistral = provider("mistral", "mistral");
+        when(openai.chat(any())).thenThrow(OUTAGE);
+        when(mistral.chat(any())).thenReturn(response("r-t", "mistral-large"));
+
+        dispatcher(List.of(openai, mistral), routes(new RouteConfig.FallbackTarget("mistral", "mistral-large")))
+                .chat(afterThinking(com.dvarahq.core.model.ContentBlock.ThinkingBlock.ofCompatibleHost("hm"),
+                        new com.dvarahq.core.model.ContentBlock.TextBlock("answer")));
+
+        for (LlmProvider p : List.of(openai, mistral)) {
+            ArgumentCaptor<ChatRequest> sent = ArgumentCaptor.forClass(ChatRequest.class);
+            verify(p).chat(sent.capture());
+            assertThat(sent.getValue().getMessages()).hasSize(3);
+            assertThat(sent.getValue().getMessages().get(1).getContent())
+                    .containsExactly(new com.dvarahq.core.model.ContentBlock.TextBlock("answer"));
+        }
+    }
+
+    /** No provider is sent the message with empty text, which Anthropic and Bedrock refuse. */
+    @Test
+    void aMessageOfAHostsThinkingAlone_isLeftOut_onThePrimaryAndOnAFallback() {
+        LlmProvider anthropic = provider("anthropic", "gpt");
+        LlmProvider bedrock = provider("bedrock", "bedrock");
+        when(anthropic.chat(any())).thenThrow(OUTAGE);
+        when(bedrock.chat(any())).thenReturn(response("r-a", "bedrock/m"));
+
+        dispatcher(List.of(anthropic, bedrock), routes(new RouteConfig.FallbackTarget("bedrock", "bedrock/m")))
+                .chat(afterThinking(com.dvarahq.core.model.ContentBlock.ThinkingBlock.ofCompatibleHost("hm")));
+
+        for (LlmProvider p : List.of(anthropic, bedrock)) {
+            ArgumentCaptor<ChatRequest> sent = ArgumentCaptor.forClass(ChatRequest.class);
+            verify(p).chat(sent.capture());
+            assertThat(sent.getValue().getMessages()).as(p.name())
+                    .containsExactly(MultimodalMessage.user("one"), MultimodalMessage.user("two"));
+        }
+    }
+
+    /** Any other thinking, signed or not, goes to Anthropic as it came, and to nobody else. */
+    @Test
+    void otherThinkingInTheHistory_staysWithAnthropic() {
+        for (com.dvarahq.core.model.ContentBlock block : List.of(
+                new com.dvarahq.core.model.ContentBlock.ThinkingBlock("hm", null),
+                new com.dvarahq.core.model.ContentBlock.ThinkingBlock("hm", "sig"),
+                new com.dvarahq.core.model.ContentBlock.RedactedThinkingBlock("opaque"))) {
+            LlmProvider first = provider("first", "gpt");
+            LlmProvider mistral = provider("mistral", "mistral");
+            LlmProvider anthropic = provider("anthropic", "claude");
+            when(first.speaksAnthropicMessages()).thenReturn(true);
+            when(anthropic.speaksAnthropicMessages()).thenReturn(true);
+            when(first.chat(any())).thenThrow(OUTAGE);
+            when(anthropic.chat(any())).thenReturn(response("r-s", "claude-b"));
+            ChatRequest caller = afterThinking(block);
+
+            dispatcher(List.of(first, mistral, anthropic), routes(
+                    new RouteConfig.FallbackTarget("mistral", "mistral-large"),
+                    new RouteConfig.FallbackTarget("anthropic", "claude-b"))).chat(caller);
+
+            verify(mistral, never()).chat(any());
+            ArgumentCaptor<ChatRequest> sent = ArgumentCaptor.forClass(ChatRequest.class);
+            verify(anthropic).chat(sent.capture());
+            assertThat(sent.getValue().getMessages()).isEqualTo(caller.getMessages());
+
+            LlmProvider openai = provider("openai", "gpt");
+            assertThatThrownBy(() -> dispatcher(List.of(openai), routes()).chat(caller))
+                    .hasMessageContaining("thinking blocks in the conversation");
+            verify(openai, never()).chat(any());
+        }
+    }
 }

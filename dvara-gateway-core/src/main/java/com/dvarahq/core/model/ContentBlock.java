@@ -16,15 +16,18 @@
 package com.dvarahq.core.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonSubTypes;
 import com.fasterxml.jackson.annotation.JsonTypeInfo;
 
 /**
  * One part of a message's content.
  *
- * <p>Text and images are what every doorway produces. The two thinking kinds are Anthropic's extended
- * thinking, which only the Anthropic Messages doorway carries and only an Anthropic provider takes: a
- * request that holds one is refused on any other provider, so no other provider ever sees one. A tool call is
+ * <p>Text and images are what every doorway produces. The two thinking kinds are what a model wrote before its
+ * answer. In a response, Anthropic, Gemini and the OpenAI-compatible hosts produce them. In a request, only
+ * Anthropic can read its own signed or redacted thinking back, so a request that holds one is refused on any
+ * other provider; an OpenAI-compatible host's thinking is left out before a provider is called
+ * ({@link ChatRequest#withoutHostThinking()}). A tool call is
  * not a content block here — it travels on {@link MultimodalMessage#getToolCalls()} as a
  * {@link ToolCall}, which is the shape the OpenAI-compatible API this gateway serves puts it in, and
  * a tool result travels as a {@code tool}-role message carrying
@@ -90,12 +93,36 @@ public sealed interface ContentBlock
     }
 
     /**
-     * A block of the model's extended thinking, as Anthropic returns it. The {@code signature} is
-     * Anthropic's proof that the text is what the model wrote: the block has to go back to Anthropic
-     * unchanged on a later turn, so nothing here may rewrite it on the way in. On the way out it is output
-     * like any other, and the response checks read it.
+     * A block of the model's thinking. The {@code signature} is Anthropic's proof that the text is what the
+     * model wrote: a signed block has to go back to Anthropic unchanged on a later turn, so nothing here may
+     * rewrite it on the way in. On the way out thinking is output like any other, and the response checks
+     * read it.
+     *
+     * @param fromCompatibleHost whether an OpenAI-compatible host wrote it. Only that thinking is returned on
+     *                           {@code /v1/chat/completions}, and it is returned nowhere else. A missing signature
+     *                           does not say so: a Gemini thought can have none. It is for the gateway alone, and
+     *                           no client or provider is sent it; in JSON, such as a cached response, it is
+     *                           written only when true
      */
-    record ThinkingBlock(String thinking, String signature) implements ContentBlock {
+    record ThinkingBlock(String thinking, String signature,
+                         @JsonInclude(JsonInclude.Include.NON_DEFAULT) boolean fromCompatibleHost)
+            implements ContentBlock {
+
+        /** Thinking of any provider but an OpenAI-compatible host. */
+        public ThinkingBlock(String thinking, String signature) {
+            this(thinking, signature, false);
+        }
+
+        /** An OpenAI-compatible host's thinking. These hosts sign nothing. */
+        public static ThinkingBlock ofCompatibleHost(String thinking) {
+            return new ThinkingBlock(thinking, null, true);
+        }
+
+        /** This block with other text, such as its redacted text. */
+        public ThinkingBlock withThinking(String text) {
+            return new ThinkingBlock(text, signature, fromCompatibleHost);
+        }
+
         @Override public String textContent() { return null; }
     }
 

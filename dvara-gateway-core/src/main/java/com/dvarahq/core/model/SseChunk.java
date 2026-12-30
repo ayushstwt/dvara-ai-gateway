@@ -63,9 +63,9 @@ public class SseChunk {
     private List<ToolCallDelta> toolCalls;
 
     /**
-     * A fragment of Anthropic's extended thinking, or null. Only an Anthropic provider produces one, for
-     * a request that asked for thinking. It is output: the streaming guard holds and scans its text like
-     * the answer's.
+     * A fragment of the model's thinking, or null: Anthropic's extended thinking, a Gemini thought part, or
+     * the reasoning text of an OpenAI-compatible host. It is output: the streaming guard holds and scans its
+     * text like the answer's.
      */
     private ThinkingDelta thinking;
 

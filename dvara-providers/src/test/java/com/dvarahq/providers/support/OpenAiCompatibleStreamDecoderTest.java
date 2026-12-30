@@ -495,4 +495,46 @@ class OpenAiCompatibleStreamDecoderTest {
                 .isInstanceOf(GatewayException.class)
                 .hasMessageContaining("after finish_reason");
     }
+
+    @Test
+    @DisplayName("streamed thinking text is carried as thinking, whichever of its two names the upstream uses")
+    void streamedThinkingIsCarriedAsThinking() {
+        for (String field : List.of("reasoning_content", "reasoning")) {
+            List<SseChunk> chunks = drain("""
+                    data: {"id":"c","choices":[{"index":0,"delta":{"%s":"Let me think"}}]}
+
+                    data: {"id":"c","choices":[{"index":0,"delta":{"content":"Hi"}}]}
+
+                    data: {"id":"c","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+                    data: [DONE]
+
+                    """.formatted(field));
+            assertThat(chunks).filteredOn(c -> c.getThinking() != null)
+                    .extracting(c -> c.getThinking().text()).as(field).containsExactly("Let me think");
+            assertThat(chunks).extracting(SseChunk::getDelta).as("thinking is not the answer")
+                    .doesNotContain("Let me think").contains("Hi");
+        }
+    }
+
+    @Test
+    @DisplayName("thinking sent under both names is carried once; empty and non-text values are not thinking")
+    void thinkingUnderBothNamesIsCarriedOnce() {
+        List<SseChunk> chunks = drain("""
+                data: {"id":"c","choices":[{"index":0,"delta":{"reasoning_content":"Hmm","reasoning":"Hmm"}}]}
+
+                data: {"id":"c","choices":[{"index":0,"delta":{"reasoning_content":"","reasoning":" so"}}]}
+
+                data: {"id":"c","choices":[{"index":0,"delta":{"content":"Hi","reasoning_content":null,"reasoning":{"effort":"low"}}}]}
+
+                data: {"id":"c","choices":[{"index":0,"delta":{"reasoning_content":""},"finish_reason":"stop"}]}
+
+                data: [DONE]
+
+                """);
+
+        assertThat(chunks).filteredOn(c -> c.getThinking() != null)
+                .extracting(c -> c.getThinking().text()).containsExactly("Hmm", " so");
+        assertThat(chunks.getLast().isDone()).isTrue();
+    }
 }

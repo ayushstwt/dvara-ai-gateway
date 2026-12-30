@@ -40,6 +40,13 @@ public class Message {
     /** String for simple text, List<ContentPart> for multimodal content. */
     private Object content;
 
+    /**
+     * An OpenAI-compatible host's thinking, on a response that has any. Accepted and ignored on a request, so a
+     * client can send an earlier answer back as it came.
+     */
+    @JsonProperty("reasoning_content")
+    private Object reasoningContent;
+
     @JsonProperty("tool_calls")
     private List<ToolCall> toolCalls;
 

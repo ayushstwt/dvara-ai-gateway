@@ -351,7 +351,8 @@ public class MessagesController {
                     }
                     // Content the guard delivers itself, or a provider that is not Anthropic: in Anthropic's shape.
                     events.messageStart();
-                    if (chunk.getThinking() != null) {
+                    // An OpenAI-compatible host's thinking is unsigned, and a client of this API expects a signature.
+                    if (chunk.getThinking() != null && !chunk.getThinking().fromCompatibleHost()) {
                         events.thinking(chunk.getThinking());
                     }
                     if (chunk.getDelta() != null && !chunk.getDelta().isEmpty()) {

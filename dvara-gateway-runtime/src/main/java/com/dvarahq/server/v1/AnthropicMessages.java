@@ -306,6 +306,9 @@ final class AnthropicMessages {
             if (msg != null && msg.getContent() != null) {
                 for (ContentBlock b : msg.getContent()) {
                     if (b instanceof ContentBlock.ThinkingBlock t) {
+                        if (t.fromCompatibleHost()) {
+                            continue; // unsigned, and a client of this API expects a signature
+                        }
                         Map<String, Object> thinking = map("type", "thinking", "thinking", t.thinking() == null ? "" : t.thinking());
                         if (t.signature() != null) {
                             thinking.put("signature", t.signature());

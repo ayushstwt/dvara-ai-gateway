@@ -63,6 +63,9 @@ public class ChatCompletionChunkResponse {
     public static class Delta {
         private String role;
         private String content;
+        /** A slice of an OpenAI-compatible host's thinking; absent when the chunk carries none. */
+        @JsonProperty("reasoning_content")
+        private String reasoningContent;
         /**
          * Fragments of streamed tool calls, in OpenAI's shape: the opener carries {@code index},
          * {@code id}, {@code type} and the function's name with {@code arguments: ""}; every later

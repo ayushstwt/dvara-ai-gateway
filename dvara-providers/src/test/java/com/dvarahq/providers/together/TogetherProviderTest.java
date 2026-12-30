@@ -17,6 +17,7 @@ package com.dvarahq.providers.together;
 
 import com.dvarahq.core.model.ChatRequest;
 import com.dvarahq.core.model.ChatResponse;
+import com.dvarahq.core.model.ContentBlock;
 import com.dvarahq.core.model.MultimodalMessage;
 import com.dvarahq.core.model.SseChunk;
 import com.dvarahq.core.model.ToolDefinition;
@@ -33,6 +34,7 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.content;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
@@ -151,5 +153,39 @@ class TogetherProviderTest {
 
     private static ChatRequest.ChatRequestBuilder request(String model) {
         return ChatRequest.builder().model(model).messages(List.of(MultimodalMessage.user("hi")));
+    }
+
+    @Test
+    void thinkingTextIsCarriedAsThinking() {
+        server.expect(requestTo(BASE_URL + "/chat/completions")).andRespond(withSuccess("""
+                {"id":"c1","object":"chat.completion","created":1,"model":"m",
+                 "choices":[{"index":0,"message":{"role":"assistant","content":"hi","reasoning_content":"Let me think"},
+                   "finish_reason":"stop"}],
+                 "usage":{"prompt_tokens":3,"completion_tokens":5,"total_tokens":8}}
+                """, MediaType.APPLICATION_JSON));
+
+        ChatResponse response = provider.chat(ChatRequest.builder().model("together/m")
+                .messages(List.of(MultimodalMessage.user("Hi"))).build());
+
+        assertThat(response.getChoices().get(0).getMessage().getContent())
+                .contains(ContentBlock.ThinkingBlock.ofCompatibleHost("Let me think"));
+    }
+
+    /** An application that calls the provider itself can send the answer back as it got it. */
+    @Test
+    void anAnswerWithThinkingCanBeSentBack() {
+        server.expect(requestTo(BASE_URL + "/chat/completions"))
+                .andExpect(content().json("""
+                        {"model": "m", "messages": [{"role": "user", "content": "Hi"},
+                          {"role": "assistant", "content": "hi"}, {"role": "user", "content": "Again"}]}
+                        """, org.springframework.test.json.JsonCompareMode.STRICT))
+                .andRespond(withSuccess(ANSWER, MediaType.APPLICATION_JSON));
+        MultimodalMessage answer = MultimodalMessage.builder().role("assistant").content(List.of(
+                ContentBlock.ThinkingBlock.ofCompatibleHost("Let me think"), new ContentBlock.TextBlock("hi"))).build();
+
+        provider.chat(ChatRequest.builder().model("together/m").messages(List.of(
+                MultimodalMessage.user("Hi"), answer, MultimodalMessage.user("Again"))).build());
+
+        server.verify();
     }
 }

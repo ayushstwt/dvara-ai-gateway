@@ -428,12 +428,15 @@ public class GuardedSseIterator implements Iterator<SseChunk>, AutoCloseable, Re
     /** One block of extended thinking, as far as it has arrived. */
     private static final class Thinking {
         final int index;
+        /** Who wrote it decides which endpoint returns it, so the block delivered later must still say. */
+        final boolean fromCompatibleHost;
         final StringBuilder text = new StringBuilder();
         final StringBuilder signature = new StringBuilder();
         String redacted;
 
-        Thinking(int index) {
+        Thinking(int index, boolean fromCompatibleHost) {
             this.index = index;
+            this.fromCompatibleHost = fromCompatibleHost;
         }
     }
 
@@ -456,7 +459,7 @@ public class GuardedSseIterator implements Iterator<SseChunk>, AutoCloseable, Re
                 scanIncomplete = true;
                 return; // relayed as received, not assembled
             }
-            block = new Thinking(fragment.index());
+            block = new Thinking(fragment.index(), fragment.fromCompatibleHost());
             thinking.put(fragment.index(), block);
         }
         if (fragment.text() != null && !fragment.text().isEmpty()) {
@@ -532,7 +535,8 @@ public class GuardedSseIterator implements Iterator<SseChunk>, AutoCloseable, Re
             ThinkingDelta whole = block.redacted != null
                     ? ThinkingDelta.redacted(block.index, block.redacted)
                     : new ThinkingDelta(block.index, enforcedThinking(enforced, block),
-                            block.signature.isEmpty() ? null : block.signature.toString(), null);
+                            block.signature.isEmpty() ? null : block.signature.toString(), null,
+                            block.fromCompatibleHost);
             outQueue.add(SseChunk.builder().id(lastId).model(lastModel).thinking(whole).done(false).build());
         }
     }

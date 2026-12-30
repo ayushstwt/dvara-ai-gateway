@@ -563,8 +563,9 @@ public class GeminiController {
         /** A chunk in Gemini's shape; nothing when it carries nothing to say. */
         void chunk(SseChunk chunk, ChatResponse.Usage usage) throws Exception {
             List<Map<String, Object>> parts = new ArrayList<>();
-            if (chunk.getThinking() != null && chunk.getThinking().text() != null
-                    && !chunk.getThinking().text().isEmpty()) {
+            // An OpenAI-compatible host's thinking is returned on /v1/chat/completions only.
+            if (chunk.getThinking() != null && !chunk.getThinking().fromCompatibleHost()
+                    && chunk.getThinking().text() != null && !chunk.getThinking().text().isEmpty()) {
                 parts.add(GeminiGenerateContent.thought(chunk.getThinking().text(), chunk.getThinking().signature()));
             }
             if (chunk.getDelta() != null && !chunk.getDelta().isEmpty()) {
