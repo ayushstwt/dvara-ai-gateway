@@ -28,6 +28,7 @@ import com.dvarahq.core.secret.SecretProvider;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
+import org.springframework.test.web.client.ExpectedCount;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestClient;
 
@@ -108,6 +109,43 @@ class ErnieProviderTest {
         assertThat(response.getData()).hasSize(1);
         assertThat(response.getData().get(0).getEmbedding()).containsExactly(0.1, 0.2);
         assertThat(response.getUsage().getPromptTokens()).isEqualTo(4);
+        server.verify();
+    }
+
+    @Test
+    void apiKey_embeddings_refuseDimensions_beforeAnyCall() {
+        RestClient.Builder builder = RestClient.builder().baseUrl("https://qianfan.baidubce.com/v2");
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        ErnieProvider provider = new ErnieProvider(builder.build());
+        server.expect(ExpectedCount.never(), requestTo("https://qianfan.baidubce.com/v2/embeddings"));
+
+        assertThatThrownBy(() -> provider.embed(EmbeddingRequest.builder()
+                .model("embedding-v1").input(List.of("text")).dimensions(256).build()))
+                .isInstanceOf(GatewayException.class)
+                .hasMessageContaining("ERNIE cannot choose the vector size")
+                .satisfies(e -> assertThat(((GatewayException) e).getCode()).isEqualTo("UNSUPPORTED_CAPABILITY"));
+        server.verify();
+    }
+
+    @Test
+    void apiKey_embeddings_withoutDimensions_stillGoThrough() {
+        RestClient.Builder builder = RestClient.builder().baseUrl("https://qianfan.baidubce.com/v2");
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        ErnieProvider provider = new ErnieProvider(builder.build());
+
+        server.expect(requestTo("https://qianfan.baidubce.com/v2/embeddings"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(jsonPath("$.dimensions").doesNotExist())
+                .andRespond(withSuccess("""
+                        {"object":"list","model":"embedding-v1",
+                         "data":[{"object":"embedding","index":0,"embedding":[0.1,0.2]}],
+                         "usage":{"prompt_tokens":4,"total_tokens":4}}
+                        """, MediaType.APPLICATION_JSON));
+
+        EmbeddingResponse response = provider.embed(EmbeddingRequest.builder()
+                .model("embedding-v1").input(List.of("text")).build());
+
+        assertThat(response.getData().get(0).getEmbedding()).containsExactly(0.1, 0.2);
         server.verify();
     }
 
