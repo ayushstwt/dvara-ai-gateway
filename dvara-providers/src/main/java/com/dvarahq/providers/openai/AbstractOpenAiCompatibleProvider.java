@@ -497,7 +497,8 @@ public abstract class AbstractOpenAiCompatibleProvider extends AbstractLlmProvid
                         .map(com.dvarahq.core.model.ToolDefinition::getName)
                         .collect(Collectors.toSet());
         // This provider's own answers can hold thinking, so a caller that sends one back is not refused.
-        List<Map<String, Object>> messages = request.withoutHostThinking().getMessages().stream()
+        ChatRequest sent = takesHostThinking() ? request : request.withoutHostThinking();
+        List<Map<String, Object>> messages = sent.getMessages().stream()
                 .map(m -> serializeMessage(m, customTools))
                 .collect(Collectors.toList());
 
@@ -527,12 +528,17 @@ public abstract class AbstractOpenAiCompatibleProvider extends AbstractLlmProvid
     /**
      * Serializes one message to the OpenAI wire shape, carrying tool metadata:
      * {@code tool_calls} on an assistant message, {@code tool_call_id} on a
-     * {@code tool}-role result message.
+     * {@code tool}-role result message. A host's thinking is still on the message only for a provider that
+     * {@link #takesHostThinking()}, and goes out as {@code reasoning_content}.
      */
     private Map<String, Object> serializeMessage(MultimodalMessage m, java.util.Set<String> customTools) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("role", m.getRole());
-        out.put("content", extractContent(m));
+        String hostThinking = m.hostThinking();
+        out.put("content", extractContent(m.withoutHostThinking()));
+        if (hostThinking != null) {
+            out.put("reasoning_content", hostThinking);
+        }
         if (m.getToolCalls() != null && !m.getToolCalls().isEmpty()) {
             out.put("tool_calls", m.getToolCalls().stream()
                     .map(tc -> customTools.contains(tc.getName())

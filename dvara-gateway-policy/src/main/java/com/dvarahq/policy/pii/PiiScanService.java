@@ -512,15 +512,23 @@ public class PiiScanService implements PiiEnforcer {
                 return new ContentBlock.TextBlock(redacted);
             }
         }
+        // Unsigned, so it can be rewritten on the way in as well; withThinking keeps whose it is.
+        if (block instanceof ContentBlock.ThinkingBlock host && host.fromCompatibleHost() && host.thinking() != null) {
+            PiiScanResult result = detector.scan(host.thinking(), customPatterns);
+            if (result.hasPii()) {
+                return host.withThinking(replace.apply(host.thinking(), result.entities(), workspaceId));
+            }
+        }
         // A tool result is a `tool`-role message whose output is a text block, so the branch above
         // covers it. There is no separate tool-result block kind to handle.
         return block;
     }
 
     /**
-     * The model's thinking, redacted like its answer. Only on the way out: the value would otherwise reach
-     * the caller. Its signature is kept, so a block that was changed here is one Anthropic will refuse if it is
-     * sent back; that is the price of not handing the caller the value.
+     * The model's thinking, redacted like its answer; a compatible host's is done already, in
+     * {@link #redactBlock}. Only on the way out: the value would otherwise reach the caller. Its
+     * signature is kept, so a block that was changed here is one Anthropic will refuse if it is sent back; that
+     * is the price of not handing the caller the value.
      */
     private MultimodalMessage redactThinking(MultimodalMessage message, String workspaceId,
                                              Map<String, String> customPatterns, Replacement replace) {
@@ -530,7 +538,7 @@ public class PiiScanService implements PiiEnforcer {
         }
         List<ContentBlock> blocks = new ArrayList<>();
         for (ContentBlock block : message.getContent()) {
-            if (block instanceof ContentBlock.ThinkingBlock tb && tb.thinking() != null) {
+            if (block instanceof ContentBlock.ThinkingBlock tb && !tb.fromCompatibleHost() && tb.thinking() != null) {
                 PiiScanResult result = detector.scan(tb.thinking(), customPatterns);
                 if (result.hasPii()) {
                     block = tb.withThinking(replace.apply(tb.thinking(), result.entities(), workspaceId));

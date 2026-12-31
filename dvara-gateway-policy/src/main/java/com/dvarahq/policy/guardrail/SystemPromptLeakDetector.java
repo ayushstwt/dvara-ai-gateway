@@ -354,7 +354,10 @@ public class SystemPromptLeakDetector implements GuardrailDetector {
         return result.isEmpty() ? null : result;
     }
 
-    /** Extracts all of the request's text, every role's. Empty, never null, for a request with none. */
+    /**
+     * Extracts all of the request's text, every role's, with the thinking an OpenAI-compatible host wrote: a PII
+     * token can be in either. Empty, never null, for a request with none.
+     */
     public static String extractRequestText(ChatRequest request) {
         if (request == null || request.getMessages() == null) {
             return "";
@@ -362,6 +365,10 @@ public class SystemPromptLeakDetector implements GuardrailDetector {
         StringBuilder sb = new StringBuilder();
         for (MultimodalMessage msg : request.getMessages()) {
             sb.append(textOf(msg)).append('\n');
+            String hostThinking = msg.hostThinking();
+            if (hostThinking != null) {
+                sb.append(hostThinking).append('\n');
+            }
         }
         return sb.toString();
     }

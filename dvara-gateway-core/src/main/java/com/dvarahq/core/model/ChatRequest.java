@@ -180,7 +180,7 @@ public class ChatRequest {
     /**
      * What in this request only an Anthropic provider can serve, in plain words: extended thinking, tool search
      * and deferred tools, and thinking blocks in the history (only Anthropic can read them back). An
-     * OpenAI-compatible host's thinking does not count: it is left out for every provider
+     * OpenAI-compatible host's thinking does not count: it is left out for a provider that does not take it back
      * ({@link #withoutHostThinking()}). Empty when any provider can serve it.
      */
     public java.util.List<String> anthropicOnly() {
@@ -201,9 +201,10 @@ public class ChatRequest {
 
     /**
      * This request without the thinking an OpenAI-compatible host wrote, or this same request when it has none.
-     * An application that calls a provider itself can send such an answer back, and no provider takes the
-     * thinking. A message that held nothing else is left out: Anthropic and Bedrock refuse one with empty text.
-     * Every other thinking block stays.
+     * A caller can send such an answer back, and only a provider that says so
+     * ({@link com.dvarahq.core.provider.LlmProvider#takesHostThinking()}) takes the thinking. A
+     * message that held nothing else is left out: Anthropic and Bedrock refuse one with empty text. Every other
+     * thinking block stays.
      */
     public ChatRequest withoutHostThinking() {
         if (messages == null || messages.stream().noneMatch(ChatRequest::hasHostThinking)) {
@@ -215,20 +216,16 @@ public class ChatRequest {
                 kept.add(m);
                 continue;
             }
-            java.util.List<ContentBlock> content = m.getContent().stream()
-                    .filter(b -> !isHostThinking(b)).toList();
-            if (!content.isEmpty() || (m.getToolCalls() != null && !m.getToolCalls().isEmpty())) {
-                kept.add(m.toBuilder().content(content).build());
+            MultimodalMessage without = m.withoutHostThinking();
+            if (!without.getContent().isEmpty() || (m.getToolCalls() != null && !m.getToolCalls().isEmpty())) {
+                kept.add(without);
             }
         }
         return toBuilder().messages(kept).build();
     }
 
     private static boolean hasHostThinking(MultimodalMessage m) {
-        return m != null && m.getContent() != null && m.getContent().stream().anyMatch(ChatRequest::isHostThinking);
-    }
-
-    private static boolean isHostThinking(ContentBlock b) {
-        return b instanceof ContentBlock.ThinkingBlock t && t.fromCompatibleHost();
+        return m != null && m.getContent() != null
+                && m.getContent().stream().anyMatch(MultimodalMessage::isHostThinking);
     }
 }

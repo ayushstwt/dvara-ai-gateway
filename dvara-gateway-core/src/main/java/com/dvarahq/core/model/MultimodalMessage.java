@@ -89,6 +89,29 @@ public class MultimodalMessage {
                 .build();
     }
 
+    /** The thinking an OpenAI-compatible host wrote on this message, or null when it has none. */
+    public String hostThinking() {
+        if (content == null) {
+            return null;
+        }
+        List<String> texts = content.stream().filter(MultimodalMessage::isHostThinking)
+                .map(b -> ((ContentBlock.ThinkingBlock) b).thinking())
+                .filter(t -> t != null && !t.isEmpty()).toList();
+        return texts.isEmpty() ? null : String.join("\n", texts);
+    }
+
+    /** This message without the thinking an OpenAI-compatible host wrote; everything else as it was. */
+    public MultimodalMessage withoutHostThinking() {
+        if (content == null || content.stream().noneMatch(MultimodalMessage::isHostThinking)) {
+            return this;
+        }
+        return toBuilder().content(content.stream().filter(b -> !isHostThinking(b)).toList()).build();
+    }
+
+    static boolean isHostThinking(ContentBlock block) {
+        return block instanceof ContentBlock.ThinkingBlock t && t.fromCompatibleHost();
+    }
+
     /**
      * Returns the concatenated text content of this message, joining every
      * block's {@link ContentBlock#textContent()} with a single space. Image

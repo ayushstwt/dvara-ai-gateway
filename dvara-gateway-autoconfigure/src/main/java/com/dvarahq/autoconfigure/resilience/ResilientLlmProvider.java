@@ -309,6 +309,11 @@ public class ResilientLlmProvider implements LlmProvider {
     }
 
     @Override
+    public boolean takesHostThinking() {
+        return delegate.takesHostThinking();
+    }
+
+    @Override
     public boolean takesResponsesApi() {
         return delegate.takesResponsesApi();
     }

@@ -513,8 +513,9 @@ public class ChatExecutionService {
         boolean reportedUnits = reportedUsage != null && reportedUsage.getUnits() != null
                 && !reportedUsage.getUnits().isEmpty();
         boolean estimated = reportedUsage == null || (reportedUsage.getTotalTokens() <= 0 && !reportedUnits);
+        // A host's thinking is left out of the estimate: most providers are never sent it, and must not bill for it.
         int inputTokens = estimated
-                ? tokenEstimator.estimateTokens(streamRequest) : reportedUsage.getPromptTokens();
+                ? tokenEstimator.estimateTokens(streamRequest.withoutHostThinking()) : reportedUsage.getPromptTokens();
         int outputTokens = estimated
                 ? tokenEstimator.estimateTokens(outputText) : reportedUsage.getCompletionTokens();
         int totalTokens = estimated ? inputTokens + outputTokens : reportedUsage.getTotalTokens();

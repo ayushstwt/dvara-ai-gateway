@@ -222,4 +222,17 @@ class HiddenContextLeakTest {
                                 .content(List.of(new ContentBlock.TextBlock(RETRIEVED))).build()))
                 .build();
     }
+
+    /** The request carried the token, in what the host thought before it called the tool. */
+    @Test
+    void aPiiTokenFromAHostsThinkingIsNotALeak() {
+        ChatRequest request = ChatRequest.builder().messages(List.of(msg("user", "Who is it?"),
+                MultimodalMessage.builder().role("assistant").content(List.of(
+                        ContentBlock.ThinkingBlock.ofCompatibleHost("It is {{PII_EMAIL_abcd1234}}"),
+                        new ContentBlock.TextBlock("One moment."))).build())).build();
+
+        assertThat(scan(request, RetrievedContextCheck.OFF, "It is {{PII_EMAIL_abcd1234}}.").hasDetections()).isFalse();
+        assertThat(labels(scan(request, RetrievedContextCheck.OFF, "It is {{PII_EMAIL_ffff0000}}.")))
+                .containsExactly("pii-token-placeholder");
+    }
 }

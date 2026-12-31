@@ -81,6 +81,19 @@ class ResilienceWrapperIsTransparentTest {
                 .containsExactly("uploadFile", "createBatch", "getBatch", "cancelBatch", "getFileContent");
     }
 
+    /** The flag's own value, both ways: a wrapper that answered for itself would drop DeepSeek's thinking. */
+    @Test
+    void whetherAProviderTakesHostThinkingReachesTheCaller() {
+        for (boolean takes : new boolean[] {true, false}) {
+            LlmProvider delegate = org.mockito.Mockito.mock(LlmProvider.class);
+            org.mockito.Mockito.when(delegate.takesHostThinking()).thenReturn(takes);
+
+            assertThat(new ResilientLlmProvider(delegate, CircuitBreaker.ofDefaults("t"), Retry.ofDefaults("t"),
+                    TimeLimiter.ofDefaults("t"), TimeLimiter.ofDefaults("t-stream")).takesHostThinking())
+                    .isEqualTo(takes);
+        }
+    }
+
     private static String signature(Method m) {
         return m.getName() + Arrays.toString(m.getParameterTypes());
     }
