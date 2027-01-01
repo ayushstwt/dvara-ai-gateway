@@ -176,4 +176,32 @@ class McpPolicyFilterArgumentsTest {
                 .isEqualTo(200);
         assertThat(offered.getPolicyHold()).as("a hold is decided when the model calls the tool").isNull();
     }
+
+    @Test
+    void aListedToolIsNotHiddenByARuleOnItsArguments_whichAreNotKnownYet() {
+        McpPolicyFilter filter = new McpPolicyFilter(engineWith(pathRule()),
+                Mockito.mock(com.dvarahq.core.audit.AuditWriter.class), ObservationRegistry.NOOP);
+        var server = com.dvarahq.gateway.core.mcp.McpServer.builder().serverId("filesystem").build();
+        assertThat(filter.allowsListing("w1", server, "read_file", "oauth", "issuer", "user-1", List.of()))
+                .isTrue();
+    }
+
+    /** A failure to evaluate lists the tool, so this also shows that the listing check itself does not fail. */
+    @Test
+    void aToolDeniedByNameIsStillHiddenFromTheList() {
+        PolicyEngine denyByName = Mockito.mock(PolicyEngine.class);
+        Mockito.when(denyByName.evaluate(Mockito.any(PolicyContext.class), Mockito.any(ChatRequest.class)))
+                .thenAnswer(inv -> "delete_file".equals(
+                        inv.<PolicyContext>getArgument(0).attributes().get("mcp.tool_name"))
+                        ? PolicyDecision.deny("tool not allowed", "p1", "r1")
+                        : PolicyDecision.ALLOW);
+        McpPolicyFilter filter = new McpPolicyFilter(denyByName,
+                Mockito.mock(com.dvarahq.core.audit.AuditWriter.class), ObservationRegistry.NOOP);
+        var server = com.dvarahq.gateway.core.mcp.McpServer.builder().serverId("filesystem").build();
+
+        assertThat(filter.allowsListing("w1", server, "delete_file", "oauth", "issuer", "user-1", List.of()))
+                .isFalse();
+        assertThat(filter.allowsListing("w1", server, "read_file", "oauth", "issuer", "user-1", List.of()))
+                .isTrue();
+    }
 }
