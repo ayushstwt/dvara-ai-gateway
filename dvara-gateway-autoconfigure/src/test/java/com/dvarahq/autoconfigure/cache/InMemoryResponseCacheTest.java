@@ -388,4 +388,39 @@ class InMemoryResponseCacheTest {
                 .metadata(Map.of("workspace_id", "acme"))
                 .build();
     }
+
+    // ── an OpenAI-compatible host's thinking ────────────────────────────────────────────────
+
+    private static ChatRequest answered(ContentBlock... earlierAnswer) {
+        return ChatRequest.builder().model("deepseek-chat")
+                .messages(List.of(MultimodalMessage.user("one"),
+                        MultimodalMessage.builder().role("assistant").content(List.of(earlierAnswer)).build(),
+                        MultimodalMessage.user("two")))
+                .metadata(Map.of("workspace_id", "acme")).build();
+    }
+
+    @Test
+    void requestsThatDifferOnlyInAHostsThinkingDoNotShareAnAnswer() {
+        var cache = new InMemoryResponseCache(10, 300);
+        ContentBlock text = new ContentBlock.TextBlock("answer");
+        cache.put(answered(ContentBlock.ThinkingBlock.ofCompatibleHost("first"), text), response("r1"));
+
+        assertThat(cache.get(answered(ContentBlock.ThinkingBlock.ofCompatibleHost("first"), text))).isPresent();
+        assertThat(cache.get(answered(ContentBlock.ThinkingBlock.ofCompatibleHost("second"), text))).isEmpty();
+        assertThat(cache.get(answered(text))).as("no thinking").isEmpty();
+        assertThat(cache.get(answered(new ContentBlock.TextBlock("first"), text)))
+                .as("the same words as text").isEmpty();
+        assertThat(cache.get(answered(new ContentBlock.TextBlock("thinking|"), new ContentBlock.TextBlock("first"), text)))
+                .as("the marker as text").isEmpty();
+    }
+
+    /** The key itself, as it was before thinking was part of it. */
+    @Test
+    void theKeyOfARequestWithoutThinkingIsWhatItWas() throws Exception {
+        var key = InMemoryResponseCache.class.getDeclaredMethod("key", ChatRequest.class);
+        key.setAccessible(true);
+
+        assertThat(key.invoke(null, answered(new ContentBlock.TextBlock("answer"))))
+                .isEqualTo("2924a976f400dfd0a653f97ec77f64923832525e8d4bb23d631ec058178c7db0");
+    }
 }

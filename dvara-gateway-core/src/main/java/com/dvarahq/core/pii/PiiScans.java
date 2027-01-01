@@ -102,6 +102,11 @@ public final class PiiScans {
             if (message.getContent() != null) {
                 for (var block : message.getContent()) {
                     addIfFound(results, detector, extractText(block), customPatterns);
+                    // A compatible host's thinking is unsigned text the caller sends. Any other thinking is
+                    // signed and must go back to Anthropic unchanged, so it is not read here.
+                    if (block instanceof ContentBlock.ThinkingBlock thinking && thinking.fromCompatibleHost()) {
+                        addIfFound(results, detector, thinking.thinking(), customPatterns);
+                    }
                 }
             }
             // A tool call's arguments — model output echoed back on the next turn — can carry PII,
@@ -128,8 +133,7 @@ public final class PiiScans {
             if (choice.getMessage().getContent() != null) {
                 for (var block : choice.getMessage().getContent()) {
                     addIfFound(results, detector, extractText(block), customPatterns);
-                    // Thinking is output too, and reaches the caller like the answer does. Only on the way
-                    // out: on the way in a thinking block is signed and must go back to Anthropic unchanged.
+                    // Thinking is output too, whoever wrote it, and reaches the caller like the answer does.
                     if (block instanceof ContentBlock.ThinkingBlock thinking) {
                         addIfFound(results, detector, thinking.thinking(), customPatterns);
                     }

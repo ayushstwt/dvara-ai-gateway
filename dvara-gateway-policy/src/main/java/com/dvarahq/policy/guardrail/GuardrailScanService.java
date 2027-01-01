@@ -31,6 +31,7 @@ import com.dvarahq.core.id.Ids;
 import com.dvarahq.core.model.ChatRequest;
 import com.dvarahq.core.model.ChatResponse;
 import com.dvarahq.core.model.ContentBlock;
+import com.dvarahq.core.model.MultimodalMessage;
 import com.dvarahq.core.workspace.Workspace;
 import com.dvarahq.core.workspace.WorkspaceRepository;
 import com.dvarahq.core.workspace.settings.SettingsBooleans;
@@ -135,10 +136,13 @@ public class GuardrailScanService implements GuardrailEnforcer {
             return applyResponseTokenCap(request, config);
         }
 
-        // Input size validation (OWASP LLM10)
-        enforceInputSizeLimits(request, workspaceId, config);
+        // A compatible host's thinking is request text like any other, so the limits and detectors read it as text.
+        ChatRequest scanned = withHostThinkingAsText(request);
 
-        List<GuardrailScanResult> results = detector.scanRequest(request, workspaceId);
+        // Input size validation (OWASP LLM10)
+        enforceInputSizeLimits(scanned, workspaceId, config);
+
+        List<GuardrailScanResult> results = detector.scanRequest(scanned, workspaceId);
         if (results.isEmpty() || results.stream().noneMatch(GuardrailScanResult::hasDetections)) {
             return applyResponseTokenCap(request, config);
         }
@@ -186,6 +190,31 @@ public class GuardrailScanService implements GuardrailEnforcer {
     @Override
     public ChatResponse enforceResponse(ChatResponse response, String workspaceId, ChatRequest originalRequest) {
         return doEnforceResponse(response, workspaceId, originalRequest);
+    }
+
+    /**
+     * The request as the detectors read it: the thinking an OpenAI-compatible host wrote as text blocks. Only for
+     * scanning; the request that is sent is unchanged. This same request when it has none.
+     */
+    static ChatRequest withHostThinkingAsText(ChatRequest request) {
+        if (request.getMessages() == null || request.getMessages().stream()
+                .noneMatch(m -> m != null && m.hostThinking() != null)) {
+            return request;
+        }
+        List<MultimodalMessage> messages = new ArrayList<>();
+        for (MultimodalMessage message : request.getMessages()) {
+            if (message == null || message.hostThinking() == null) {
+                messages.add(message);
+                continue;
+            }
+            List<ContentBlock> blocks = new ArrayList<>();
+            for (ContentBlock block : message.getContent()) {
+                blocks.add(block instanceof ContentBlock.ThinkingBlock tb && tb.fromCompatibleHost()
+                        && tb.thinking() != null ? new ContentBlock.TextBlock(tb.thinking()) : block);
+            }
+            messages.add(message.toBuilder().content(blocks).build());
+        }
+        return request.toBuilder().messages(messages).build();
     }
 
     /**

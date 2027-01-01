@@ -76,6 +76,15 @@ public class DeepSeekProvider extends AbstractOpenAiCompatibleProvider {
                 /* max context */ 64_000);
     }
 
+    /**
+     * With {@code tools} in the request, DeepSeek refuses a conversation whose earlier answers come back without
+     * their {@code reasoning_content}, the turns with no tool call included. Without tools it ignores the field.
+     */
+    @Override
+    public boolean takesHostThinking() {
+        return true;
+    }
+
     @Override
     protected List<String> modelPrefixes() {
         return List.of("deepseek");

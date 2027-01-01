@@ -63,6 +63,7 @@ class StreamingTokenSettlementTest {
     private TokenUsageRepository tokenUsageRepository;
     private CostCalculationService costCalculationService;
     private ChatExecutionService service;
+    private TokenEstimator tokenEstimator;
 
     @BeforeEach
     void setUp() {
@@ -70,7 +71,7 @@ class StreamingTokenSettlementTest {
         tokenUsageRepository = mock(TokenUsageRepository.class);
         costCalculationService = mock(CostCalculationService.class);
         when(costCalculationService.calculateAndPersist(any(), any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyBoolean(), org.mockito.ArgumentMatchers.any())).thenReturn(java.util.Optional.empty());
-        TokenEstimator tokenEstimator = mock(TokenEstimator.class);
+        tokenEstimator = mock(TokenEstimator.class);
         when(tokenEstimator.estimateTokens(any(ChatRequest.class))).thenReturn(40);
         when(tokenEstimator.estimateTokens(anyString())).thenReturn(60);
         service = new ChatExecutionService(
@@ -126,6 +127,22 @@ class StreamingTokenSettlementTest {
     void withoutAnUpstreamUsageBlockTheEstimateIsSettled() {
         stream(request("key-1", 500), "hello", null);
         verify(rateLimiter).reconcileTokens("key-1", 500, 100, 7_001L);
+    }
+
+    /** Most providers are never sent a host's thinking, so an estimate does not bill for it. */
+    @Test
+    void theEstimateLeavesOutAHostsThinking() {
+        var answer = new com.dvarahq.core.model.ContentBlock.TextBlock("answer");
+        var asked = com.dvarahq.core.model.MultimodalMessage.builder().role("assistant");
+        ChatRequest sent = ChatRequest.builder().model("m").messages(java.util.List.of(asked.content(java.util.List.of(
+                com.dvarahq.core.model.ContentBlock.ThinkingBlock.ofCompatibleHost("hm"), answer)).build())).build();
+        HttpServletRequest request = request("key-1", 500);
+
+        service.persistStreamingUsage(request, sent, "hello", FilterContext.builder().workspaceId("acme").build(), 12L,
+                false, null, ChatExecutionService.TokenSettlement.capture(request));
+
+        verify(tokenEstimator).estimateTokens(ChatRequest.builder().model("m")
+                .messages(java.util.List.of(asked.content(java.util.List.of(answer)).build())).build());
     }
 
     /** A stream with no key behind it was never authenticated; it cannot be settled under any bucket. */

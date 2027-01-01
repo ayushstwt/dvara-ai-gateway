@@ -842,4 +842,65 @@ class GuardrailScanServiceTest {
                 .contains("cannot take effect")
                 .contains("guardrail.grounding.action");
     }
+
+    // --- an OpenAI-compatible host's thinking in a request ------------------------------------
+
+    private static final String BANNED = "forbidden plan";
+
+    private GuardrailScanService bansAPhrase(GuardrailAction action, int maxMessageLength) {
+        doAnswer(inv -> inv.<ChatRequest>getArgument(0).getMessages()
+                .stream().flatMap(m -> m.getContent().stream())
+                .filter(b -> b instanceof ContentBlock.TextBlock t && t.text().contains(BANNED))
+                .map(b -> new GuardrailScanResult(List.of(new GuardrailDetection(GuardrailCategory.INJECTION,
+                        "banned", BANNED, 1.0, 1.0, "banned")), ((ContentBlock.TextBlock) b).text())).toList())
+                .when(detector).scanRequest(any(), any());
+        GuardrailProperties props = new GuardrailProperties();
+        props.setEnabled(true);
+        props.setDefaultAction(action);
+        props.setMaxMessageLength(maxMessageLength);
+        return new GuardrailScanService(detector, auditWriter, workspaceRepository, props);
+    }
+
+    private static ChatRequest thinking(ContentBlock block) {
+        return ChatRequest.builder().model("deepseek-chat").maxTokens(10).messages(List.of(
+                MultimodalMessage.user("hi"), MultimodalMessage.builder().role("assistant")
+                        .content(List.of(block, new ContentBlock.TextBlock("answer"))).build())).build();
+    }
+
+    @Test
+    void aHostsThinkingInARequest_isReadByTheGuardrails_whateverTheAction() {
+        ChatRequest request = thinking(ContentBlock.ThinkingBlock.ofCompatibleHost("the " + BANNED + " is"));
+
+        assertThatThrownBy(() -> bansAPhrase(GuardrailAction.BLOCK, 0).enforceRequest(request, "w"))
+                .isInstanceOf(GatewayException.class).hasMessageContaining("guardrail violation")
+                .hasMessageNotContaining(BANNED);
+        // Sent on as it came: the text the detectors read is theirs alone.
+        assertThat(bansAPhrase(GuardrailAction.FLAG, 0).enforceRequest(request, "w")).isSameAs(request);
+        assertThat(bansAPhrase(GuardrailAction.LOG, 0).enforceRequest(request, "w")).isSameAs(request);
+
+        ArgumentCaptor<AuditEvent> events = ArgumentCaptor.forClass(AuditEvent.class);
+        verify(auditWriter, times(3)).write(events.capture());
+        assertThat(events.getAllValues()).extracting(AuditEvent::eventType)
+                .containsExactly("GUARDRAIL_BLOCKED", "GUARDRAIL_FLAGGED", "GUARDRAIL_DETECTED");
+        assertThat(events.getAllValues().toString()).doesNotContain(BANNED);
+    }
+
+    @Test
+    void aHostsThinkingInARequest_isHeldToTheMessageLength() {
+        ContentBlock block = ContentBlock.ThinkingBlock.ofCompatibleHost("a long line of thought");
+
+        assertThatThrownBy(() -> bansAPhrase(GuardrailAction.BLOCK, 10).enforceRequest(thinking(block), "w"))
+                .isInstanceOf(GatewayException.class).hasMessage("Message exceeds maximum length: 22 > 10");
+    }
+
+    @Test
+    void anyOtherRequest_isTheOneTheDetectorsRead() {
+        GuardrailScanService bans = bansAPhrase(GuardrailAction.BLOCK, 0);
+        for (ContentBlock block : List.of(new ContentBlock.TextBlock("fine"),
+                new ContentBlock.ThinkingBlock("the " + BANNED + " is", "sig"))) {
+            ChatRequest request = thinking(block);
+            assertThat(bans.enforceRequest(request, "w")).isSameAs(request);
+            verify(detector).scanRequest(same(request), any());
+        }
+    }
 }

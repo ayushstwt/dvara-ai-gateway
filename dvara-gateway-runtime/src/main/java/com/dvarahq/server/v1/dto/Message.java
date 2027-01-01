@@ -41,8 +41,9 @@ public class Message {
     private Object content;
 
     /**
-     * An OpenAI-compatible host's thinking, on a response that has any. Accepted and ignored on a request, so a
-     * client can send an earlier answer back as it came.
+     * An OpenAI-compatible host's thinking, on a response that has any. On a request, a client can send an earlier
+     * answer back as it came: text on an assistant message is checked like the rest of the request and sent to a
+     * provider that takes it back, DeepSeek; anything else here is ignored.
      */
     @JsonProperty("reasoning_content")
     private Object reasoningContent;

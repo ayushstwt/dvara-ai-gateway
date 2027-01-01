@@ -27,7 +27,7 @@ import com.fasterxml.jackson.annotation.JsonTypeInfo;
  * answer. In a response, Anthropic, Gemini and the OpenAI-compatible hosts produce them. In a request, only
  * Anthropic can read its own signed or redacted thinking back, so a request that holds one is refused on any
  * other provider; an OpenAI-compatible host's thinking is left out before a provider is called
- * ({@link ChatRequest#withoutHostThinking()}). A tool call is
+ * ({@link ChatRequest#withoutHostThinking()}), unless the provider takes it back, as DeepSeek does. A tool call is
  * not a content block here — it travels on {@link MultimodalMessage#getToolCalls()} as a
  * {@link ToolCall}, which is the shape the OpenAI-compatible API this gateway serves puts it in, and
  * a tool result travels as a {@code tool}-role message carrying
@@ -95,7 +95,8 @@ public sealed interface ContentBlock
     /**
      * A block of the model's thinking. The {@code signature} is Anthropic's proof that the text is what the
      * model wrote: a signed block has to go back to Anthropic unchanged on a later turn, so nothing here may
-     * rewrite it on the way in. On the way out thinking is output like any other, and the response checks
+     * rewrite it on the way in. A compatible host's thinking is unsigned, and the request checks read and redact it
+     * like other request text. On the way out thinking is output like any other, and the response checks
      * read it.
      *
      * @param fromCompatibleHost whether an OpenAI-compatible host wrote it. Only that thinking is returned on

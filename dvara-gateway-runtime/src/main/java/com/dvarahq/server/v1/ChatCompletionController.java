@@ -586,7 +586,7 @@ public class ChatCompletionController {
         List<MultimodalMessage> messages = req.getMessages().stream()
                 .map(m -> MultimodalMessage.builder()
                         .role(m.getRole())
-                        .content(toContentBlocks(m.getContent()))
+                        .content(withHostThinking(m, toContentBlocks(m.getContent())))
                         .toolCalls(toInternalToolCalls(m.getToolCalls()))
                         .toolCallId(m.getToolCallId())
                         .name(m.getName())
@@ -837,6 +837,18 @@ public class ChatCompletionController {
             return blocks;
         }
         throw new GatewayException("INVALID_REQUEST", "content must be a string or an array of content parts");
+    }
+
+    /** The content with the {@code reasoning_content} an earlier answer came with in front, as the model wrote it. */
+    private static List<ContentBlock> withHostThinking(Message m, List<ContentBlock> content) {
+        if (!"assistant".equals(m.getRole()) || !(m.getReasoningContent() instanceof String thinking)
+                || thinking.isEmpty()) {
+            return content;
+        }
+        List<ContentBlock> blocks = new java.util.ArrayList<>(content.size() + 1);
+        blocks.add(ContentBlock.ThinkingBlock.ofCompatibleHost(thinking));
+        blocks.addAll(content);
+        return blocks;
     }
 
     /** The names of the request's custom tools: their calls go back as custom calls. */

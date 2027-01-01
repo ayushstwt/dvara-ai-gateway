@@ -276,6 +276,11 @@ public final class InMemoryResponseCache implements ResponseCache {
                 // The detail too: the same picture at low and at high detail is a different call.
                 append(sb, "image:" + image.mediaType() + ":" + image.detail() + ":"
                         + sha256(image.data() == null ? "" : image.data()));
+            } else if (block instanceof ContentBlock.ThinkingBlock thinking && thinking.fromCompatibleHost()) {
+                // A provider can be sent it, so it changes the answer. The marker stands where a length would, so
+                // it never matches the same words as text.
+                sb.append("thinking|");
+                append(sb, thinking.thinking());
             }
         }
         return sb.toString();

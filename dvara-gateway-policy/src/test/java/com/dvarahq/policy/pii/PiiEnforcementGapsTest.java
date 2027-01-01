@@ -244,6 +244,75 @@ class PiiEnforcementGapsTest {
         assertThat(auditEvents).anyMatch(e -> "PII_OUTPUT_LEAK".equals(e.eventType()));
     }
 
+    // ------------------------------------------------------------- a host's thinking in a request
+
+    private static ChatRequest requestThinking(ContentBlock thinking) {
+        return ChatRequest.builder().model("deepseek-chat").messages(List.of(
+                MultimodalMessage.user("hi"),
+                MultimodalMessage.builder().role("assistant")
+                        .content(List.of(thinking, new ContentBlock.TextBlock("answer")))
+                        .toolCalls(List.of(ToolCall.builder().id("c1").name("f").arguments("{}").build()))
+                        .build())).build();
+    }
+
+    private static final ContentBlock HOST_THINKING =
+            ContentBlock.ThinkingBlock.ofCompatibleHost("the ssn is " + SSN);
+
+    @Test
+    void aHostsThinkingInARequest_isRedacted_andIsStillTheHosts() {
+        properties.setDefaultAction(PiiAction.REDACT);
+        ChatRequest in = requestThinking(HOST_THINKING);
+
+        ChatRequest out = service(null).enforceRequest(in, "acme");
+
+        ContentBlock redacted = ContentBlock.ThinkingBlock.ofCompatibleHost("the ssn is [REDACTED_SSN]");
+        assertThat(out).as("nothing else changes").isEqualTo(requestThinking(redacted));
+        assertThat(service(null).stripForCache(in, "acme")).isEqualTo(requestThinking(redacted));
+        assertThat(auditEvents).extracting(AuditEvent::eventType).containsExactly("PII_REDACTED");
+        assertThat(auditEvents.toString()).doesNotContain(SSN);
+    }
+
+    @Test
+    void aHostsThinkingInARequest_isTokenized() {
+        properties.setDefaultAction(PiiAction.TOKENIZE);
+
+        ChatRequest out = service(new SeededTokenization()).enforceRequest(requestThinking(HOST_THINKING), "acme");
+
+        assertThat(out).isEqualTo(requestThinking(
+                ContentBlock.ThinkingBlock.ofCompatibleHost("the ssn is {{PII_EMAIL_00000001}}")));
+    }
+
+    @Test
+    void aHostsThinkingInARequest_isBlocked_withoutQuotingIt() {
+        properties.setDefaultAction(PiiAction.BLOCK);
+
+        assertThatThrownBy(() -> service(null).enforceRequest(requestThinking(HOST_THINKING), "acme"))
+                .isInstanceOf(GatewayException.class).hasMessageContaining("SSN")
+                .hasMessageNotContaining(SSN).hasMessageNotContaining("the ssn is");
+        assertThat(auditEvents).extracting(AuditEvent::eventType).containsExactly("PII_DETECTED");
+        assertThat(auditEvents.toString()).doesNotContain(SSN);
+    }
+
+    @Test
+    void aHostsThinkingInARequest_isOnlyRecordedUnderLog() {
+        properties.setDefaultAction(PiiAction.LOG);
+        ChatRequest in = requestThinking(HOST_THINKING);
+
+        assertThat(service(null).enforceRequest(in, "acme")).isSameAs(in);
+        assertThat(auditEvents).extracting(AuditEvent::eventType).containsExactly("PII_DETECTED");
+        assertThat(auditEvents.toString()).doesNotContain(SSN);
+    }
+
+    /** Anthropic refuses its signed thinking if it was changed. */
+    @Test
+    void anyOtherThinkingInARequest_isNotTouched() {
+        properties.setDefaultAction(PiiAction.REDACT);
+        ChatRequest in = requestThinking(new ContentBlock.ThinkingBlock("the ssn is " + SSN, "sig"));
+
+        assertThat(service(null).enforceRequest(in, "acme")).isSameAs(in);
+        assertThat(auditEvents).isEmpty();
+    }
+
     // ------------------------------------------------------------- fixtures
 
     private static ChatResponse responseSaying(String text) {

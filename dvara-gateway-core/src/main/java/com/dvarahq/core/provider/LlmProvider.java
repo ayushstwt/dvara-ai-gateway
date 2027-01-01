@@ -354,6 +354,15 @@ public interface LlmProvider {
         return takesOpenAiTuning();
     }
 
+    /**
+     * Whether this provider takes an OpenAI-compatible host's thinking back, as {@code reasoning_content} on the
+     * assistant message it came with. Any other provider is not sent it
+     * ({@link ChatRequest#withoutHostThinking()}).
+     */
+    default boolean takesHostThinking() {
+        return false;
+    }
+
     /** Whether this provider has OpenAI's Responses API, so a Responses API request can be sent to it as it came. */
     default boolean takesResponsesApi() {
         return false;
