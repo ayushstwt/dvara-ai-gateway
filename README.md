@@ -449,6 +449,11 @@ An entry without `models` is its type's single provider, as before; its `name` i
 needs no change. To move a host you reached through `type: openai` with its `base_url` to an instance, give it a name
 of its own, set `type: openai-compatible`, list its models, and route its models to the new name.
 
+On `type: openai` and `type: azure-openai`, a chat request with tools goes to `/responses` when it names a
+`reasoning_effort` other than `none`, because OpenAI's newest models refuse the two together on Chat Completions. With
+no effort named it goes to `/chat/completions`, and is sent again to `/responses` only when the model refuses it there
+because it reasons by default. An `openai-compatible` instance is always sent `/chat/completions`.
+
 The `preset` key of 1.20.0 is gone: vLLM, NVIDIA NIM, Together, Fireworks and OpenRouter are providers of their own.
 An instance that still sets `preset` gets one line at startup naming the provider that replaced it and the environment
 variables that switch it on.

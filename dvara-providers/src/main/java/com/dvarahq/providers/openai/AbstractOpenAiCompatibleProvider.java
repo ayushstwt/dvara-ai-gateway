@@ -67,7 +67,15 @@ import java.util.stream.Collectors;
  */
 public abstract class AbstractOpenAiCompatibleProvider extends AbstractLlmProvider {
 
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(AbstractOpenAiCompatibleProvider.class);
+
     protected final RestClient restClient;
+
+    /**
+     * The models that refused tools on Chat Completions because they reason by default, and answered on the Responses
+     * API. Learned from the upstream's own refusals, so it holds only models that exist there.
+     */
+    private final java.util.Set<String> toolsNeedResponses = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     protected AbstractOpenAiCompatibleProvider(String name, RestClient restClient) {
         super(name);
@@ -133,11 +141,15 @@ public abstract class AbstractOpenAiCompatibleProvider extends AbstractLlmProvid
     @Override
     public ChatResponse chat(ChatRequest request) {
         if (request.getOpenAiResponses() != null && responsesUri() != null) {
-            return responsesChat(request);
+            return responsesChat(request, false);
         }
         if (responsesUri() != null && ChatViaResponses.needed(request)) {
-            return responsesChat(request.toBuilder().openAiResponses(ChatViaResponses.body(request)).build());
+            return responsesChat(viaResponses(request), false);
         }
+        return orViaResponses(request, () -> completionsChat(request), () -> responsesChat(viaResponses(request), true));
+    }
+
+    private ChatResponse completionsChat(ChatRequest request) {
         Map<String, Object> body = buildChatBody(request);
 
         OaiChatResponse oai = restClient.post()
@@ -186,7 +198,52 @@ public abstract class AbstractOpenAiCompatibleProvider extends AbstractLlmProvid
         return request.getModel();
     }
 
-    private ChatResponse responsesChat(ChatRequest request) {
+    private static ChatRequest viaResponses(ChatRequest request) {
+        return request.toBuilder().openAiResponses(ChatViaResponses.body(request)).build();
+    }
+
+    /**
+     * Sends a chat request to Chat Completions. Only when the upstream refuses it there because the model reasons by
+     * default and the request has tools is it sent to the Responses API instead, and so are the model's next ones.
+     * Every other model and every other refusal is as if this were not here.
+     */
+    private <T> T orViaResponses(ChatRequest request, java.util.function.Supplier<T> onCompletions,
+                                 java.util.function.Supplier<T> onResponses) {
+        if (responsesUri() == null || !ChatViaResponses.canMove(request)) {
+            return onCompletions.get();
+        }
+        String model = String.valueOf(request.getModel());
+        if (toolsNeedResponses.contains(model)) {
+            return onResponses.get();
+        }
+        GatewayException refusal;
+        try {
+            return onCompletions.get();
+        } catch (GatewayException e) {
+            if (!ChatViaResponses.refusedForDefaultReasoning(e)) throw e;
+            refusal = e;
+        }
+        T answer;
+        try {
+            answer = onResponses.get();
+        } catch (GatewayException e) {
+            // No Responses API at this address, for this deployment or in this region: the first refusal says what is
+            // wrong with the request, and a 404 would not.
+            throw Integer.valueOf(404).equals(e.getUpstreamStatus()) ? refusal : e;
+        }
+        if (toolsNeedResponses.add(model)) {
+            log.info("{} refuses tools on Chat Completions for model {}, which reasons by default: its requests with "
+                    + "tools and no reasoning effort now go to the Responses API", upstreamLabel(), model);
+        }
+        return answer;
+    }
+
+    /**
+     * @param asChat the caller sent a chat request that names no reasoning effort, so the answer reads as Chat
+     *               Completions would give it: a failed response is an error, an answer a content filter cut short
+     *               finishes with {@code content_filter}, and the model is the one OpenAI names
+     */
+    private ChatResponse responsesChat(ChatRequest request, boolean asChat) {
         OpenAiResponsesBody passthrough = request.getOpenAiResponses();
         String answer = restClient.post()
                 .uri(responsesUri(), responsesUriVars(request))
@@ -198,14 +255,18 @@ public abstract class AbstractOpenAiCompatibleProvider extends AbstractLlmProvid
                 })
                 .body(String.class);
         com.fasterxml.jackson.databind.node.ObjectNode response = OpenAiResponsesBody.parseResponse(answer);
+        if (asChat && "failed".equals(response.path("status").asText(""))) {
+            throw com.dvarahq.providers.support.OpenAiResponsesStreamDecoder.failedResponse(response, upstreamLabel());
+        }
         MultimodalMessage message = OpenAiResponsesBody.responseMessage(response);
         String finish = "incomplete".equals(response.path("status").asText(""))
-                ? "length" : message.getToolCalls() != null ? "tool_calls" : "stop";
+                ? com.dvarahq.providers.support.OpenAiResponsesStreamDecoder.incompleteReason(response, asChat)
+                : message.getToolCalls() != null ? "tool_calls" : "stop";
         ChatResponse out = ChatResponse.builder()
                 .id(response.path("id").asText(null))
                 .object("chat.completion")
                 .created(response.path("created_at").asLong(java.time.Instant.now().getEpochSecond()))
-                .model(request.getModel())
+                .model(asChat ? response.path("model").asText(request.getModel()) : request.getModel())
                 .choices(List.of(ChatResponse.Choice.builder().index(0).message(message).finishReason(finish).build()))
                 .usage(OpenAiResponsesBody.responseUsage(response))
                 .build();
@@ -213,7 +274,8 @@ public abstract class AbstractOpenAiCompatibleProvider extends AbstractLlmProvid
         return out;
     }
 
-    private Iterator<SseChunk> responsesStream(ChatRequest request) {
+    /** @param asChat as for {@link #responsesChat} */
+    private Iterator<SseChunk> responsesStream(ChatRequest request, boolean asChat) {
         OpenAiResponsesBody passthrough = request.getOpenAiResponses();
         return restClient.post()
                 .uri(responsesUri(), responsesUriVars(request))
@@ -226,7 +288,8 @@ public abstract class AbstractOpenAiCompatibleProvider extends AbstractLlmProvid
                     java.io.InputStream responseBody = res.getBody();
                     BufferedReader reader = new BufferedReader(new InputStreamReader(responseBody, StandardCharsets.UTF_8));
                     return new com.dvarahq.providers.support.OpenAiResponsesStreamDecoder(
-                            () -> StreamTransport.release(res, responseBody), reader, request.getModel(), upstreamLabel());
+                            () -> StreamTransport.release(res, responseBody), reader, request.getModel(), upstreamLabel(),
+                            asChat);
                 }, false);
     }
 
@@ -445,12 +508,16 @@ public abstract class AbstractOpenAiCompatibleProvider extends AbstractLlmProvid
     @Override
     public Iterator<SseChunk> streamChat(ChatRequest request) {
         if (request.getOpenAiResponses() != null && responsesUri() != null) {
-            return responsesStream(request);
+            return responsesStream(request, false);
         }
         // Chat Completions refuses function tools with a reasoning effort on OpenAI's newest models.
         if (responsesUri() != null && ChatViaResponses.needed(request)) {
-            return responsesStream(request.toBuilder().openAiResponses(ChatViaResponses.body(request)).build());
+            return responsesStream(viaResponses(request), false);
         }
+        return orViaResponses(request, () -> completionsStream(request), () -> responsesStream(viaResponses(request), true));
+    }
+
+    private Iterator<SseChunk> completionsStream(ChatRequest request) {
         Map<String, Object> body = buildChatBody(request);
         body.put("stream", true);
         // Ask for real usage. Without this the upstream sends no usage block on a stream and the

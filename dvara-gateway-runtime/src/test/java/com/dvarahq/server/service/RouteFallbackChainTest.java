@@ -119,6 +119,50 @@ class RouteFallbackChainTest {
 
     private static final GatewayException OUTAGE = GatewayException.upstream(503, "OpenAI API error 503");
 
+    // ── OpenAI's Responses API answers 200 with a failed response ─────────────────────────────
+
+    private static LlmProvider openAiWhoseResponseFailed(String code) {
+        org.springframework.web.client.RestClient.Builder builder = org.springframework.web.client.RestClient.builder();
+        org.springframework.test.web.client.MockRestServiceServer openai =
+                org.springframework.test.web.client.MockRestServiceServer.bindTo(builder).build();
+        openai.expect(org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo("https://api.openai.com/v1/chat/completions"))
+                .andRespond(org.springframework.test.web.client.response.MockRestResponseCreators.withBadRequest().body(
+                        "{\"error\":{\"message\":\"On this model, function tools conflict with the default 'reasoning_effort' in Chat Completions.\"}}"));
+        openai.expect(org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo("https://api.openai.com/v1/responses"))
+                .andRespond(org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess(
+                        "{\"id\":\"r\",\"status\":\"failed\",\"output\":[],\"error\":{\"code\":\"" + code + "\",\"message\":\"It broke\"}}",
+                        org.springframework.http.MediaType.APPLICATION_JSON));
+        return new com.dvarahq.providers.openai.OpenAiProvider(key -> java.util.Optional.of("test-key"),
+                "https://api.openai.com/v1", builder);
+    }
+
+    private static ChatRequest requestWithATool() {
+        return request("gpt-4o").toBuilder()
+                .tools(List.of(new ToolDefinition("lookup", null, java.util.Map.of("type", "object")))).build();
+    }
+
+    @Test
+    void aFailedResponse_fallsBackAlongTheChain() {
+        LlmProvider anthropic = provider("anthropic", "claude");
+        when(anthropic.chat(any())).thenReturn(response("r-1", "claude-test-backup"));
+
+        ChatResponse served = dispatcher(List.of(openAiWhoseResponseFailed("server_error"), anthropic),
+                routes(new RouteConfig.FallbackTarget("anthropic", "claude-test-backup"))).chat(requestWithATool());
+
+        assertThat(served.getModel()).isEqualTo("claude-test-backup");
+    }
+
+    @Test
+    void aFailedResponseThatRejectsTheRequest_doesNotFallBack() {
+        LlmProvider anthropic = provider("anthropic", "claude");
+
+        assertThatThrownBy(() -> dispatcher(List.of(openAiWhoseResponseFailed("invalid_prompt"), anthropic),
+                routes(new RouteConfig.FallbackTarget("anthropic", "claude-test-backup"))).chat(requestWithATool()))
+                .isInstanceOfSatisfying(GatewayException.class,
+                        e -> assertThat(e.getCode()).isEqualTo("PROVIDER_REJECTED_REQUEST"));
+        verify(anthropic, never()).chat(any());
+    }
+
     // ── UC-CPF-A / AC-CPF-01, 02, 06 ────────────────────────────────────────────────────────
 
     @Test
