@@ -237,7 +237,6 @@ class OpenAiProviderTest {
                         .name("get_weather").description("Get the weather")
                         .parameters(Map.of("type", "object")).build()))
                 .toolChoice("auto")
-                .reasoningEffort("none")
                 .build());
 
         server.verify();

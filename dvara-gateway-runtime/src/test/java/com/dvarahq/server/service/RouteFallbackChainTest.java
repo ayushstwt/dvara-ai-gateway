@@ -123,8 +123,12 @@ class RouteFallbackChainTest {
 
     private static LlmProvider openAiWhoseResponseFailed(String code) {
         org.springframework.web.client.RestClient.Builder builder = org.springframework.web.client.RestClient.builder();
-        org.springframework.test.web.client.MockRestServiceServer.bindTo(builder).build()
-                .expect(org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo("https://api.openai.com/v1/responses"))
+        org.springframework.test.web.client.MockRestServiceServer openai =
+                org.springframework.test.web.client.MockRestServiceServer.bindTo(builder).build();
+        openai.expect(org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo("https://api.openai.com/v1/chat/completions"))
+                .andRespond(org.springframework.test.web.client.response.MockRestResponseCreators.withBadRequest().body(
+                        "{\"error\":{\"message\":\"On this model, function tools conflict with the default 'reasoning_effort' in Chat Completions.\"}}"));
+        openai.expect(org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo("https://api.openai.com/v1/responses"))
                 .andRespond(org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess(
                         "{\"id\":\"r\",\"status\":\"failed\",\"output\":[],\"error\":{\"code\":\"" + code + "\",\"message\":\"It broke\"}}",
                         org.springframework.http.MediaType.APPLICATION_JSON));

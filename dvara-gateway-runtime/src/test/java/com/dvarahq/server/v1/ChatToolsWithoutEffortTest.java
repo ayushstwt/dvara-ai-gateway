@@ -53,10 +53,10 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 /**
- * A chat request with tools that names no reasoning effort, on a route to OpenAI or Azure OpenAI. A model that
- * reasons by default refuses it on Chat Completions, so it goes to the Responses API with no {@code reasoning}, and
- * means there what it means on Chat Completions. What the Responses API cannot take stays on Chat Completions, and a
- * request that names an effort is sent and read as it was before.
+ * A chat request with tools that names no reasoning effort, on a route to OpenAI or Azure OpenAI. It goes to Chat
+ * Completions. A model that reasons by default refuses it there, and only then does it go to the Responses API, with
+ * no {@code reasoning}, and mean there what it means on Chat Completions. Any other model, any other refusal and a
+ * request that names an effort are sent and read as they were before.
  */
 class ChatToolsWithoutEffortTest {
 
@@ -86,7 +86,15 @@ class ChatToolsWithoutEffortTest {
         String answer(JsonNode body, boolean stream);
     }
 
+    private static final String DEFAULT_REASONING_REFUSAL =
+            "On this model, function tools conflict with the default 'reasoning_effort' in Chat Completions.";
+
     private final List<Sent> sent = new ArrayList<>();
+    /** What Chat Completions answers a reasoning model's tools with when no effort is named. */
+    private HttpStatus refusalStatus = HttpStatus.BAD_REQUEST;
+    private String refusal = DEFAULT_REASONING_REFUSAL;
+    /** Whether the host has the Responses API. */
+    private boolean hasResponses = true;
     private Upstream upstream = (body, stream) -> stream ? sse(message("Hi")) : response("completed", message("Hi"), "");
 
     /**
@@ -100,13 +108,18 @@ class ChatToolsWithoutEffortTest {
             sent.add(new Sent(url, body));
             boolean stream = body.path("stream").asBoolean(false);
             MediaType type = stream ? MediaType.TEXT_EVENT_STREAM : MediaType.APPLICATION_JSON;
+            if (url.endsWith("/responses") && !hasResponses) {
+                return withStatus(HttpStatus.NOT_FOUND).contentType(MediaType.APPLICATION_JSON)
+                        .body("{\"error\":{\"message\":\"Resource not found\",\"code\":\"404\"}}").createResponse(request);
+            }
             if (url.endsWith("/responses")) {
                 return withSuccess(upstream.answer(body, stream), type).createResponse(request);
             }
-            if (body.path("model").asText("").contains("luna") && body.has("tools") && !body.has("reasoning_effort")) {
-                return withStatus(HttpStatus.BAD_REQUEST).contentType(MediaType.APPLICATION_JSON).body("""
-                        {"error":{"message":"On this model, function tools conflict with the default 'reasoning_effort' in Chat Completions.","type":"invalid_request_error"}}
-                        """).createResponse(request);
+            boolean reasons = url.contains("luna") || body.path("model").asText("").contains("luna");
+            if (reasons && body.has("tools") && !body.has("reasoning_effort")) {
+                return withStatus(refusalStatus).contentType(MediaType.APPLICATION_JSON).body("""
+                        {"error":{"message":"%s","type":"invalid_request_error"}}
+                        """.formatted(refusal)).createResponse(request);
             }
             return withSuccess(stream ? """
                     data: {"id":"c","model":"m","choices":[{"index":0,"delta":{"content":"Hi"},"finish_reason":"stop"}]}
@@ -207,21 +220,111 @@ class ChatToolsWithoutEffortTest {
 
     /** Sends the request whole or streamed, and gives what the provider was sent. */
     private Sent send(LlmProvider provider, ChatRequest request, boolean stream) {
+        call(provider, request, stream);
+        assertThat(sent).hasSize(1);
+        return sent.get(0);
+    }
+
+    /** Sends a request the model refuses on Chat Completions, and gives what the Responses API was then sent. */
+    private Sent moved(LlmProvider provider, ChatRequest request, boolean stream) {
+        call(provider, request, stream);
+        assertThat(sent).hasSize(2);
+        assertThat(sent.get(0).url()).contains("/chat/completions");
+        return sent.get(1);
+    }
+
+    private static void call(LlmProvider provider, ChatRequest request, boolean stream) {
         if (stream) {
             read(provider.streamChat(request.toBuilder().stream(true).build()));
         } else {
             provider.chat(request);
         }
-        assertThat(sent).hasSize(1);
-        return sent.get(0);
     }
 
-    // Tools and no effort ----------------------------------------------------------------------
+    // Who moves, and who does not --------------------------------------------------------------
+
+    /** Every model that takes tools on Chat Completions is sent there and nowhere else, on both providers. */
+    @ParameterizedTest
+    @CsvSource({"false,false", "false,true", "true,false", "true,true"})
+    void aModelThatTakesTools_staysOnChatCompletions(boolean onAzure, boolean stream) {
+        LlmProvider provider = onAzure ? azure() : openai();
+        ChatRequest request = chat(onAzure ? "azure/my-gpt" : "gpt-4.1", TOOL + "," + PATCH, TOOL_TURN, ",\"user\":\"u-1\"");
+        call(provider, request, stream);
+        call(provider, request, stream);
+
+        assertThat(sent).hasSize(2).allSatisfy(call -> {
+            assertThat(call.url()).contains("/chat/completions");
+            assertThat(call.body().at("/tools/0/function").has("strict")).isFalse();
+            assertThat(call.body().path("user").asText()).isEqualTo("u-1");
+            assertThat(call.body().has("reasoning_effort")).isFalse();
+        });
+    }
+
+    /** The refusal is paid for once per model: its next requests go straight to the Responses API. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aModelThatRefusedOnce_isNotAskedAgain_andNoOtherModelMoves(boolean stream) {
+        LlmProvider provider = openai();
+        call(provider, chat(""), stream);
+        call(provider, chat(""), !stream);
+        call(provider, chat("gpt-4.1", TOOL, "{\"role\":\"user\",\"content\":\"Hi\"}", ""), stream);
+        call(provider, chat(",\"reasoning_effort\":\"none\""), stream);
+
+        assertThat(sent).extracting(Sent::url)
+                .containsExactly(OPENAI_CHAT, OPENAI_RESPONSES, OPENAI_RESPONSES, OPENAI_CHAT, OPENAI_CHAT);
+    }
+
+    /** OpenAI's words with no effort named, and its words for a named one. */
+    @ParameterizedTest
+    @ValueSource(strings = {DEFAULT_REASONING_REFUSAL,
+            "Function tools with reasoning_effort are not supported for gpt-6-luna in /v1/chat/completions. To use "
+                    + "function tools, use /v1/responses or set reasoning_effort to 'none'."})
+    void bothOfOpenAisWordings_moveTheRequest(String words) {
+        refusal = words;
+        assertThat(moved(openai(), chat(""), false).url()).isEqualTo(OPENAI_RESPONSES);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "BAD_REQUEST           | Invalid schema for function 'lookup'",
+            "BAD_REQUEST           | Invalid value for reasoning_effort",
+            "TOO_MANY_REQUESTS     | Rate limit reached for tools and reasoning_effort",
+            "INTERNAL_SERVER_ERROR | tools reasoning_effort"})
+    void anyOtherRefusal_reachesTheCaller_andNothingMoves(HttpStatus status, String words) {
+        refusalStatus = status;
+        refusal = words;
+        LlmProvider provider = openai();
+
+        for (boolean stream : new boolean[] {false, true}) {
+            assertThatThrownBy(() -> call(provider, chat(""), stream)).isInstanceOfSatisfying(GatewayException.class,
+                    e -> assertThat(e.getUpstreamStatus()).isEqualTo(status.value()));
+        }
+        assertThat(sent).extracting(Sent::url).containsExactly(OPENAI_CHAT, OPENAI_CHAT);
+    }
+
+    /** A proxy, or an Azure region or deployment, without the API: the caller reads why the model refused. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aHostWithNoResponsesApi_givesTheModelsOwnRefusal_andIsNotRemembered(boolean stream) {
+        hasResponses = false;
+        LlmProvider provider = openai();
+
+        for (int i = 0; i < 2; i++) {
+            assertThatThrownBy(() -> call(provider, chat(""), stream)).isInstanceOfSatisfying(GatewayException.class, e -> {
+                assertThat(e.getCode()).isEqualTo("PROVIDER_REJECTED_REQUEST");
+                assertThat(e).hasMessageContaining(DEFAULT_REASONING_REFUSAL);
+            });
+        }
+        assertThat(sent).extracting(Sent::url)
+                .containsExactly(OPENAI_CHAT, OPENAI_RESPONSES, OPENAI_CHAT, OPENAI_RESPONSES);
+    }
+
+    // What the Responses API is sent -----------------------------------------------------------
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void toolsAndNoEffort_goToResponses_withNoReasoning(boolean stream) {
-        Sent call = send(openai(), chat("""
+        Sent call = moved(openai(), chat("""
                 ,"max_tokens":500,"temperature":0.5,"top_p":0.9,"user":"u-1","prompt_cache_key":"k-1","tool_choice":"auto\""""), stream);
 
         assertThat(call.url()).isEqualTo(OPENAI_RESPONSES);
@@ -230,13 +333,13 @@ class ChatToolsWithoutEffortTest {
                  "tools":[{"type":"function","name":"lookup","strict":false,
                            "parameters":{"type":"object","properties":{"q":{"type":"string"}}}}],
                  "tool_choice":"auto","max_output_tokens":500,"temperature":0.5,"top_p":0.9,
-                 "prompt_cache_key":"k-1","user":"u-1","store":false,"stream":%s}""".formatted(stream)));
+                 "prompt_cache_key":"k-1","safety_identifier":"u-1","store":false,"stream":%s}""".formatted(stream)));
     }
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void onAzureToo_withTheDeploymentAsTheModel(boolean stream) {
-        Sent call = send(azure(), chat("azure/my-luna", TOOL, "{\"role\":\"user\",\"content\":\"Hi\"}", ""), stream);
+        Sent call = moved(azure(), chat("azure/my-luna", TOOL, "{\"role\":\"user\",\"content\":\"Hi\"}", ""), stream);
 
         assertThat(call.url()).isEqualTo(AZURE_RESPONSES);
         assertThat(call.body().path("model").asText()).isEqualTo("my-luna");
@@ -249,7 +352,7 @@ class ChatToolsWithoutEffortTest {
     @ValueSource(booleans = {false, true})
     void aStrictTheCallerSet_isSentAsSet(boolean strict) {
         String tool = TOOL.replace("\"name\":\"lookup\",", "\"name\":\"lookup\",\"strict\":" + strict + ",");
-        Sent call = send(openai(), chat("gpt-6-luna", tool, "{\"role\":\"user\",\"content\":\"Hi\"}", ""), false);
+        Sent call = moved(openai(), chat("gpt-6-luna", tool, "{\"role\":\"user\",\"content\":\"Hi\"}", ""), false);
 
         assertThat(call.url()).isEqualTo(OPENAI_RESPONSES);
         assertThat(call.body().at("/tools/0/strict").asBoolean()).isEqualTo(strict);
@@ -257,7 +360,7 @@ class ChatToolsWithoutEffortTest {
 
     @Test
     void aCustomToolsResult_isSentAsOne_andHasNoStrict() {
-        Sent call = send(openai(), chat("gpt-6-luna", TOOL + "," + PATCH, TOOL_TURN, ""), false);
+        Sent call = moved(openai(), chat("gpt-6-luna", TOOL + "," + PATCH, TOOL_TURN, ""), false);
 
         assertThat(call.body().path("input")).isEqualTo(json("""
                 [{"role":"user","content":[{"type":"input_text","text":"Go"}]},
@@ -276,15 +379,16 @@ class ChatToolsWithoutEffortTest {
                 ,"tool_choice":{"type":"allowed_tools","allowed_tools":{"mode":"required","tools":[
                    {"type":"function","function":{"name":"lookup"}},{"type":"custom","custom":{"name":"apply_patch"}}]}}"""));
 
-        assertThat(sent.get(0).body().path("tool_choice")).isEqualTo(json("{\"type\":\"function\",\"name\":\"lookup\"}"));
-        assertThat(sent.get(1).body().path("tool_choice")).isEqualTo(json("""
+        assertThat(sent).hasSize(3);
+        assertThat(sent.get(1).body().path("tool_choice")).isEqualTo(json("{\"type\":\"function\",\"name\":\"lookup\"}"));
+        assertThat(sent.get(2).body().path("tool_choice")).isEqualTo(json("""
                 {"type":"allowed_tools","mode":"required","tools":[
                   {"type":"function","name":"lookup"},{"type":"custom","name":"apply_patch"}]}"""));
     }
 
     @Test
     void aResponseFormat_isTheTextFormat_withItsStrictAsOnChatCompletions() {
-        Sent call = send(openai(), chat("""
+        Sent call = moved(openai(), chat("""
                 ,"response_format":{"type":"json_schema","json_schema":{"name":"out","schema":{"type":"object"}}}"""), false);
 
         assertThat(call.body().path("text")).isEqualTo(json("""
@@ -311,20 +415,29 @@ class ChatToolsWithoutEffortTest {
         });
     }
 
+    /** A model that reasons by default refuses these too, and the caller reads why: nothing is dropped to move them. */
     @ParameterizedTest
-    @CsvSource({"15,false", "15,true", "16,false", "16,true", ",false", ",true"})
-    void aTokenLimitUnderTheResponsesMinimum_staysOnChatCompletions(Integer limit, boolean stream) {
-        Sent call = send(openai(), chat("gpt-4.1", TOOL, "{\"role\":\"user\",\"content\":\"Hi\"}",
-                limit == null ? "" : ",\"max_tokens\":" + limit), stream);
+    @CsvSource(delimiter = '|', value = {"stop | [\"END\"]", "seed | 7", "frequency_penalty | 0.5",
+            "presence_penalty | 0.0", "max_tokens | 15"})
+    void whatTheResponsesApiCannotTake_isNotMoved_andTheRefusalReachesTheCaller(String field, String value) {
+        LlmProvider provider = openai();
+        provider.chat(chat(""));
+        sent.clear();
 
-        if (limit != null && limit < 16) {
-            assertThat(call.url()).isEqualTo(OPENAI_CHAT);
-            assertThat(call.body().path("max_tokens").asInt()).isEqualTo(limit);
-        } else {
-            assertThat(call.url()).isEqualTo(OPENAI_RESPONSES);
-            assertThat(call.body().has("max_output_tokens")).isEqualTo(limit != null);
-            if (limit != null) assertThat(call.body().path("max_output_tokens").asInt()).isEqualTo(limit);
+        for (boolean stream : new boolean[] {false, true}) {
+            assertThatThrownBy(() -> call(provider, chat(",\"" + field + "\":" + value), stream))
+                    .isInstanceOf(GatewayException.class).hasMessageContaining(DEFAULT_REASONING_REFUSAL);
         }
+        assertThat(sent).extracting(Sent::url).containsExactly(OPENAI_CHAT, OPENAI_CHAT);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aTokenLimitAtTheResponsesMinimum_isMoved(boolean stream) {
+        Sent call = moved(openai(), chat(",\"max_tokens\":16"), stream);
+
+        assertThat(call.url()).isEqualTo(OPENAI_RESPONSES);
+        assertThat(call.body().path("max_output_tokens").asInt()).isEqualTo(16);
     }
 
     @ParameterizedTest
@@ -475,8 +588,8 @@ class ChatToolsWithoutEffortTest {
      * result whose call is not in the conversation, as OpenAI does.
      */
     @ParameterizedTest
-    @CsvSource({"gpt-6-luna,false", "gpt-6-luna,true", "gpt-4.1,false", "gpt-4.1,true"})
-    void severalToolRounds_reachTheAnswer(String model, boolean stream) {
+    @ValueSource(booleans = {false, true})
+    void severalToolRounds_reachTheAnswer(boolean stream) {
         upstream = (body, streamed) -> {
             Set<String> calls = new HashSet<>();
             int results = 0;
@@ -491,7 +604,7 @@ class ChatToolsWithoutEffortTest {
             return streamed ? sse(item) : response("completed", item, "");
         };
         LlmProvider provider = openai();
-        ChatRequest request = chat(model, TOOL, "{\"role\":\"user\",\"content\":\"Go\"}", "");
+        ChatRequest request = chat("gpt-6-luna", TOOL, "{\"role\":\"user\",\"content\":\"Go\"}", "");
         List<MultimodalMessage> conversation = new ArrayList<>(request.getMessages());
         List<String> finishes = new ArrayList<>();
         String answer = null;
@@ -513,13 +626,14 @@ class ChatToolsWithoutEffortTest {
 
         assertThat(answer).isEqualTo("Done");
         assertThat(finishes).containsExactly("tool_calls", "tool_calls", "tool_calls", "stop");
-        assertThat(sent).hasSize(4).allSatisfy(call -> {
-            assertThat(call.url()).isEqualTo(OPENAI_RESPONSES);
+        assertThat(sent).extracting(Sent::url)
+                .containsExactly(OPENAI_CHAT, OPENAI_RESPONSES, OPENAI_RESPONSES, OPENAI_RESPONSES, OPENAI_RESPONSES);
+        assertThat(sent).allSatisfy(call -> {
             assertThat(call.body().has("reasoning")).isFalse();
-            assertThat(call.body().path("model").asText()).isEqualTo(model);
+            assertThat(call.body().path("model").asText()).isEqualTo("gpt-6-luna");
         });
-        assertThat(sent.get(3).body().path("input")).hasSize(7);
-        assertThat(sent.get(3).body().at("/input/6")).isEqualTo(json(
+        assertThat(sent.get(4).body().path("input")).hasSize(7);
+        assertThat(sent.get(4).body().at("/input/6")).isEqualTo(json(
                 "{\"type\":\"function_call_output\",\"call_id\":\"call_3\",\"output\":\"result 3\"}"));
     }
 

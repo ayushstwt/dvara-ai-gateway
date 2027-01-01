@@ -43,11 +43,12 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.anything;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withBadRequest;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 /**
  * OpenAI's Responses API can answer 200 with a response whose status is {@code failed}. For a chat request with tools
- * and no reasoning effort that is a failed call: retried, and counted against the provider, by the same rules as an
+ * that a model refused on Chat Completions because it reasons by default, that is a failed call: retried, and counted against the provider, by the same rules as an
  * HTTP error.
  */
 class FailedResponsesRetryTest {
@@ -56,6 +57,7 @@ class FailedResponsesRetryTest {
             {"id":"resp_2","status":"completed","model":"gpt-6-luna","output":[{"type":"message","role":"assistant",
              "content":[{"type":"output_text","text":"Hi"}]}]}""";
 
+    /** Calls to the Responses API. */
     private final AtomicInteger calls = new AtomicInteger();
     private final CircuitBreaker breaker = CircuitBreaker.of("test", CircuitBreakerConfig.custom()
             .slidingWindowSize(100).minimumNumberOfCalls(100)
@@ -65,9 +67,11 @@ class FailedResponsesRetryTest {
     private ResilientLlmProvider provider(String code, int failures) {
         RestClient.Builder builder = RestClient.builder();
         MockRestServiceServer.bindTo(builder).build().expect(ExpectedCount.manyTimes(), anything())
-                .andRespond(request -> withSuccess(calls.incrementAndGet() > failures ? DONE : """
+                .andRespond(request -> (request.getURI().getPath().endsWith("/chat/completions") ? withBadRequest().body("""
+                        {"error":{"message":"On this model, function tools conflict with the default 'reasoning_effort' in Chat Completions."}}""")
+                        : withSuccess(calls.incrementAndGet() > failures ? DONE : """
                         {"id":"resp_1","status":"failed","output":[],"error":{"code":"%s","message":"It broke"}}"""
-                        .formatted(code), MediaType.APPLICATION_JSON).createResponse(request));
+                        .formatted(code), MediaType.APPLICATION_JSON)).createResponse(request));
         // The production rule for what is worth retrying, so the test exercises the real decision.
         Retry retry = Retry.of("test", RetryConfig.custom().maxAttempts(3).waitDuration(Duration.ofMillis(5))
                 .retryOnException(ResilienceAutoConfiguration::isRetryable).build());
@@ -80,6 +84,15 @@ class FailedResponsesRetryTest {
     private static ChatRequest request() {
         return ChatRequest.builder().model("gpt-6-luna").messages(List.of(MultimodalMessage.user("Hi")))
                 .tools(List.of(new ToolDefinition("lookup", null, Map.of("type", "object")))).build();
+    }
+
+    /** The refusal that moves the request is not a fault at the provider. */
+    @Test
+    void theRefusalThatMovesARequest_isNotCountedAgainstTheProvider() {
+        provider("server_error", 0).chat(request());
+        assertThat(calls).hasValue(1);
+        assertThat(breaker.getMetrics().getNumberOfFailedCalls()).isZero();
+        assertThat(breaker.getMetrics().getNumberOfSuccessfulCalls()).isOne();
     }
 
     @Test

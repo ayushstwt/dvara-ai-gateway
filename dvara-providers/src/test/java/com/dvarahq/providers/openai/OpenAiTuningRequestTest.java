@@ -90,7 +90,7 @@ class OpenAiTuningRequestTest {
         provider.chat(ChatRequest.builder().model("gpt-5.5").messages(List.of(MultimodalMessage.user("hi")))
                 .tools(List.of(com.dvarahq.core.model.ToolDefinition.builder().name("f")
                         .parameters(java.util.Map.of("type", "object")).strict(true).build()))
-                .reasoningEffort("none").build());
+                .build());
 
         server.verify();
     }
@@ -117,7 +117,7 @@ class OpenAiTuningRequestTest {
                 .build();
         var response = provider.chat(ChatRequest.builder().model("gpt-5.5")
                 .messages(List.of(MultimodalMessage.user("fix it"), earlier, MultimodalMessage.toolResult("call_1", "Done")))
-                .tools(List.of(PATCH)).reasoningEffort("none").build());
+                .tools(List.of(PATCH)).build());
 
         server.verify();
         var call = response.getChoices().get(0).getMessage().getToolCalls().get(0);
@@ -135,7 +135,7 @@ class OpenAiTuningRequestTest {
         provider.chat(ChatRequest.builder().model("gpt-5.5").messages(List.of(MultimodalMessage.user("hi")))
                 .tools(List.of(com.dvarahq.core.model.ToolDefinition.builder().name("f")
                         .parameters(java.util.Map.of("type", "object")).build()))
-                .parallelToolCalls(false).reasoningEffort("none").build());
+                .parallelToolCalls(false).build());
 
         server.verify();
     }

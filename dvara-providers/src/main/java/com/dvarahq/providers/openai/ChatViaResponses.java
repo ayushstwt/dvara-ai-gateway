@@ -38,19 +38,23 @@ import java.util.stream.Collectors;
  * A chat request sent to OpenAI's Responses API instead of Chat Completions.
  *
  * <p>OpenAI's Chat Completions refuses function tools together with a reasoning effort on its newest models
- * ("use /v1/responses or set reasoning_effort to 'none'"), and refuses them with no effort named on a model that
- * reasons by default. A chat request with tools, on a route to a provider that has the Responses API, is written as
- * a Responses API body here and sent there, unless its effort is {@code none}; the answer comes back as the
+ * ("use /v1/responses or set reasoning_effort to 'none'"). A chat request with both, on a route to a provider that
+ * has the Responses API, is written as a Responses API body here and sent there; the answer comes back as the
  * gateway's own response, which the chat doorway renders in the Chat Completions shape, whole or streamed.</p>
  *
+ * <p>It also refuses tools with no effort named, on a model that reasons by default. The gateway does not know which
+ * models those are, so such a request goes to Chat Completions first and comes here only when it is refused for that
+ * ({@link #refusedForDefaultReasoning}).</p>
+ *
  * <p>With an effort named, fields the Responses API has no place for ({@code stop}, {@code seed}, the penalties) are
- * refused rather than dropped. With none named, such a request stays on Chat Completions, as does one whose token
- * limit is under the Responses API's minimum: a model that does not reason serves both there.</p>
+ * refused rather than dropped. With none named, a request with one of them, or with a token limit under the Responses
+ * API's minimum, is not moved, and OpenAI's refusal reaches the client.</p>
  *
  * <p>With no effort named, the body has no {@code reasoning}, so the model uses its own default, and what the two
  * APIs read differently is written so that the request means what it means on Chat Completions: see
- * {@link #effortUnnamed}. A message's {@code name} is not sent: no Responses API message has one. Encrypted reasoning is not asked for: the chat shape has no way to hand it back to the client, so each
- * chat turn starts without the previous turn's reasoning.</p>
+ * {@link #effortUnnamed}. A message's {@code name} is not sent: no Responses API message has one. Encrypted reasoning
+ * is not asked for: the chat shape has no way to hand it back to the client, so each chat turn starts without the
+ * previous turn's reasoning.</p>
  */
 final class ChatViaResponses {
 
@@ -60,27 +64,41 @@ final class ChatViaResponses {
     /** The smallest {@code max_output_tokens} the Responses API takes; Chat Completions has no such minimum. */
     static final int MIN_OUTPUT_TOKENS = 16;
 
-    /**
-     * Whether this chat request goes to the Responses API: it has tools, and either names a reasoning effort other
-     * than {@code none}, or names none and has nothing the Responses API cannot take.
-     */
+    /** Whether this chat request goes to the Responses API: it has tools and asks for a reasoning effort. */
     static boolean needed(ChatRequest request) {
-        if (request.getOpenAiResponses() != null || request.getTools() == null || request.getTools().isEmpty()) {
-            return false;
-        }
-        if (effortUnnamed(request)) {
-            return withoutAPlace(request).isEmpty()
-                    && (request.getMaxTokens() == null || request.getMaxTokens() >= MIN_OUTPUT_TOKENS);
-        }
-        return !"none".equals(request.getReasoningEffort());
+        return hasTools(request) && !effortUnnamed(request) && !"none".equals(request.getReasoningEffort());
     }
 
     /**
-     * Whether the request names no reasoning effort. Such a request, unlike one that names an effort, may be to a
-     * model that Chat Completions serves too, so it must mean the same on the Responses API: a function's
-     * {@code strict} left out is sent as false, because the Responses API would otherwise try strict mode; a custom
-     * tool's result is sent as one; an {@code allowed_tools} choice takes the Responses API's shape; and
-     * {@code user} keeps its name.
+     * Whether this chat request may go to the Responses API once Chat Completions has refused it: it has tools, names
+     * no reasoning effort, and has nothing the Responses API cannot take.
+     */
+    static boolean canMove(ChatRequest request) {
+        return hasTools(request) && effortUnnamed(request) && withoutAPlace(request).isEmpty()
+                && (request.getMaxTokens() == null || request.getMaxTokens() >= MIN_OUTPUT_TOKENS);
+    }
+
+    private static boolean hasTools(ChatRequest request) {
+        return request.getOpenAiResponses() == null && request.getTools() != null && !request.getTools().isEmpty();
+    }
+
+    /**
+     * Whether Chat Completions refused a request with tools and no effort because the model reasons by default: "On
+     * this model, function tools conflict with the default 'reasoning_effort' in Chat Completions." OpenAI gives it
+     * no code of its own, so it is known by its words: a 400 that names both the tools and {@code reasoning_effort},
+     * which the request did not send. Should OpenAI word it otherwise, the refusal reaches the client.
+     */
+    static boolean refusedForDefaultReasoning(GatewayException refusal) {
+        if (!Integer.valueOf(400).equals(refusal.getUpstreamStatus()) || refusal.getMessage() == null) return false;
+        String said = refusal.getMessage().toLowerCase(java.util.Locale.ROOT);
+        return said.contains("tools") && said.contains("reasoning_effort");
+    }
+
+    /**
+     * Whether the request names no reasoning effort. Such a request was written for Chat Completions' defaults, so it
+     * must mean the same on the Responses API: a function's {@code strict} left out is sent as false, because the
+     * Responses API would otherwise try strict mode; a custom tool's result is sent as one; and an
+     * {@code allowed_tools} choice takes the Responses API's shape.
      */
     static boolean effortUnnamed(ChatRequest request) {
         return request.getReasoningEffort() == null;
@@ -117,7 +135,7 @@ final class ChatViaResponses {
         if (request.getTopP() != null) body.put("top_p", request.getTopP());
         if (request.getParallelToolCalls() != null) body.put("parallel_tool_calls", request.getParallelToolCalls());
         if (request.getPromptCacheKey() != null) body.put("prompt_cache_key", request.getPromptCacheKey());
-        if (request.getUser() != null) body.put(effortUnnamed ? "user" : "safety_identifier", request.getUser());
+        if (request.getUser() != null) body.put("safety_identifier", request.getUser());
         ObjectNode text = textControls(request);
         if (text != null) body.set("text", text);
         body.put("store", false);
