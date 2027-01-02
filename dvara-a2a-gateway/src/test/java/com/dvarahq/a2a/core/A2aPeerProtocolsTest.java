@@ -303,9 +303,9 @@ class A2aPeerProtocolsTest {
 
         A2aPeerProtocol chosen = chooseFor(unsigned, agentAt("https://researcher.example.com/", key), false);
 
-        assertThat(chosen.refusalCode()).isEqualTo(A2aPeerProtocol.URL_REFUSED_CODE);
-        assertThat(chosen.refusal()).isEqualTo("the card is UNSIGNED, and a key is pinned for the agent, so only a "
-                + "URL its verified signature covers is followed");
+        assertThat(chosen.refusalCode()).isEqualTo(A2aPeerProtocol.CARD_REFUSED_CODE);
+        assertThat(chosen.refusal()).isEqualTo("a key is pinned for the agent, and its card is UNSIGNED, not verified "
+                + "by that key");
     }
 
     @Test
@@ -314,8 +314,10 @@ class A2aPeerProtocolsTest {
         Map<String, Object> tampered = fixture("v10-sdk-signed.json");
         tampered.put("description", "changed after signing");
 
-        assertThat(chooseFor(tampered, agentAt("https://researcher.example.com/", key), false).refusal())
+        assertThat(chooseFor(tampered, agentAt("https://researcher.example.com/", null), false).refusal())
                 .startsWith("the card's signature is invalid");
+        assertThat(chooseFor(tampered, agentAt("https://researcher.example.com/", key), false).refusalCode())
+                .as("with a pinned key, the card refusal").isEqualTo(A2aPeerProtocol.CARD_REFUSED_CODE);
     }
 
     @Test
@@ -327,5 +329,100 @@ class A2aPeerProtocolsTest {
                 .as("no pinned key and not required: followed").isEqualTo("https://researcher.example.com/a2a");
         assertThat(chooseFor(unsigned, agentAt("https://researcher.example.com/", null), true).refusal())
                 .contains("signed cards are required");
+    }
+
+    // While a key is pinned, a card the key does not verify stops the hop wherever it would go: the registered
+    // endpoint, a v0.3 card's address and no card at all. Before, only a URL taken from the card was checked, so a
+    // hop to the registered endpoint reached whoever answered there, with the agent's stored credential.
+
+    /** The signed card's own address: the choice then has no URL of its own and the hop goes to the endpoint. */
+    private static final String SIGNED_ENDPOINT = "https://researcher.example.com/a2a";
+
+    private static String pinnedKey() throws Exception {
+        return JSON.writeValueAsString(fixture("v10-sdk-signed.key.json"));
+    }
+
+    @Test
+    void withAPinnedKey_aVerifiedCardLetsTheHopGoToTheRegisteredEndpoint() throws Exception {
+        A2aPeerProtocol chosen = chooseFor(fixture("v10-sdk-signed.json"), agentAt(SIGNED_ENDPOINT, pinnedKey()), false);
+
+        assertThat(chosen.isRefused()).as(String.valueOf(chosen.refusal())).isFalse();
+        assertThat(chosen.url()).as("the registered endpoint").isNull();
+    }
+
+    @Test
+    void withAPinnedKey_aCardItDoesNotVerifyRefusesTheHopToTheRegisteredEndpoint() throws Exception {
+        Map<String, Object> tampered = fixture("v10-sdk-signed.json");
+        tampered.put("description", "changed after signing");
+        Map<String, Object> unsigned = fixture("v10-sdk-signed.json");
+        unsigned.remove("signatures");
+
+        for (Map<String, Object> card : List.of(tampered, unsigned)) {
+            A2aPeerProtocol chosen = chooseFor(card, agentAt(SIGNED_ENDPOINT, pinnedKey()), false);
+            assertThat(chosen.isRefused()).isTrue();
+            assertThat(chosen.refusalCode()).isEqualTo(A2aPeerProtocol.CARD_REFUSED_CODE);
+            assertThat(chosen.url()).isNull();
+            A2aAgent agent = agentAt(SIGNED_ENDPOINT, pinnedKey());
+            agent.setPeerProtocol(chosen);
+            assertThat(agent.getPeerProtocol().isRefused()).as("the connectors send nothing for a refused choice").isTrue();
+        }
+    }
+
+    /** A key that is not a JWK: the card is not verified by it (SELF_SIGNED at best), so the hop is refused. */
+    @Test
+    void withAPinnedKeyThatVerifiesNothing_theHopIsRefused() throws Exception {
+        A2aPeerProtocol chosen = chooseFor(fixture("v10-sdk-signed.json"), agentAt(SIGNED_ENDPOINT, "not-a-key"), false);
+
+        assertThat(chosen.refusalCode()).isEqualTo(A2aPeerProtocol.CARD_REFUSED_CODE);
+        assertThat(chosen.refusal()).startsWith("a key is pinned for the agent");
+    }
+
+    @Test
+    void withAPinnedKey_aV03CardRefusesTheHop_andWithNoKeyItGoesAsBefore() throws Exception {
+        Map<String, Object> v03 = Map.of("name", "peer", "url", ENDPOINT, "protocolVersion", "0.3.0");
+
+        assertThat(chooseFor(v03, agentAt(ENDPOINT, pinnedKey()), false).refusalCode())
+                .isEqualTo(A2aPeerProtocol.CARD_REFUSED_CODE);
+        assertThat(chooseFor(v03, agentAt(ENDPOINT, null), false))
+                .isEqualTo(A2aPeerProtocol.v03(A2aPeerProtocol.Source.V03_CARD));
+        assertThat(chooseFor(v03, agentAt(ENDPOINT, "  "), false).isRefused()).as("a blank key pins nothing").isFalse();
+    }
+
+    @Test
+    void withAPinnedKey_noCardRefusesTheHop_andWithNoKeyItGoesAsBefore() throws Exception {
+        A2aPeerProtocols protocols = new A2aPeerProtocols(WITH_V1, A2aPeerProtocols.CardSource.none(), 300);
+        A2aPeerProtocols failing = new A2aPeerProtocols(WITH_V1, new A2aPeerProtocols.CardSource(
+                a -> null, a -> { throw new IllegalStateException("card fetch failed"); }), 300);
+
+        assertThat(protocols.choose(agentAt(ENDPOINT, pinnedKey())).refusal())
+                .isEqualTo("a key is pinned for the agent, and its card is not available, not verified by that key");
+        assertThat(failing.choose(agentAt(ENDPOINT, pinnedKey())).refusalCode())
+                .isEqualTo(A2aPeerProtocol.CARD_REFUSED_CODE);
+        assertThat(protocols.choose(agentAt(ENDPOINT, null)))
+                .isEqualTo(A2aPeerProtocol.v03(A2aPeerProtocol.Source.NO_CARD));
+    }
+
+    /** Without a pin, an unsigned card at the registered endpoint goes as before, whatever require-signed-cards says. */
+    @Test
+    void withNoPinnedKey_anUnsignedCardAtTheRegisteredEndpointGoesAsBefore() throws Exception {
+        Map<String, Object> unsigned = fixture("v10-sdk-signed.json");
+        unsigned.remove("signatures");
+
+        assertThat(chooseFor(unsigned, agentAt(SIGNED_ENDPOINT, null), false).isRefused()).isFalse();
+        assertThat(chooseFor(unsigned, agentAt(SIGNED_ENDPOINT, null), true).isRefused()).isFalse();
+    }
+
+    /** The cached choice is made again when the pinned key changes: pinning a key stops the next hop. */
+    @Test
+    void pinningAKeyAfterAHopRefusesTheNextHop() throws Exception {
+        Map<String, Object> unsigned = fixture("v10-sdk-signed.json");
+        unsigned.remove("signatures");
+        A2aPeerProtocols protocols = new A2aPeerProtocols(WITH_V1, new A2aPeerProtocols.CardSource(
+                a -> new A2aPeerProtocols.PeerCard(unsigned, Instant.EPOCH),
+                a -> new A2aPeerProtocols.PeerCard(unsigned, Instant.EPOCH)), 300);
+
+        assertThat(protocols.choose(agentAt(SIGNED_ENDPOINT, null)).isRefused()).isFalse();
+        assertThat(protocols.choose(agentAt(SIGNED_ENDPOINT, pinnedKey())).refusalCode())
+                .isEqualTo(A2aPeerProtocol.CARD_REFUSED_CODE);
     }
 }

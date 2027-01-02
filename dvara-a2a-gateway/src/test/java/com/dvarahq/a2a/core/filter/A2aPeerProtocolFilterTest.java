@@ -50,6 +50,20 @@ class A2aPeerProtocolFilterTest {
     }
 
     @Test
+    void aCardItsPinnedKeyDoesNotVerifyEndsTheHopWith502_andNothingIsSent() {
+        AtomicBoolean sent = new AtomicBoolean();
+        A2aResponse response = filter.filter(hop(A2aPeerProtocol.cardRefused(
+                "a key is pinned for the agent, and its card is UNSIGNED, not verified by that key")),
+                r -> { sent.set(true); return null; });
+
+        assertThat(sent).isFalse();
+        assertThat(response.getHttpStatus()).isEqualTo(502);
+        assertThat(response.getErrorCode()).isEqualTo("A2A_CARD_SIGNATURE_INVALID");
+        assertThat(response.getErrorMessage()).isEqualTo("Upstream agent 'researcher' was not called: a key is pinned "
+                + "for the agent, and its card is UNSIGNED, not verified by that key.");
+    }
+
+    @Test
     void aChosenInterfaceOrNoChoicePassesOn() {
         AtomicBoolean sent = new AtomicBoolean();
         filter.filter(hop(A2aPeerProtocol.v03(A2aPeerProtocol.Source.V03_CARD)), r -> { sent.set(true); return null; });

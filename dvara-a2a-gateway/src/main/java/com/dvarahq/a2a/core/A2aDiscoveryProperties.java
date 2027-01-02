@@ -59,7 +59,10 @@ public class A2aDiscoveryProperties {
      * {@code A2A_CARD_SIGNATURE_INVALID} (502). Default {@code false} (fail-soft — serve the card and
      * surface its trust state). A card that carries a signature but fails against a pinned key is
      * {@code INVALID} and rejected <b>regardless</b> of this flag (a pinned key means "expect this to
-     * verify"). Per-workspace / per-agent granularity is a follow-up.
+     * verify"). A pinned key stops calls too, not only card reads: while one is pinned, a hop to an agent
+     * whose card is not {@code VERIFIED}, or has no card, is refused with the same code, the registered
+     * endpoint included. This flag does not widen that to agents with no pinned key: for them it refuses
+     * only a URL taken from the card. Per-workspace / per-agent granularity is a follow-up.
      */
     private boolean requireSignedCards = false;
 

@@ -24,7 +24,8 @@ package com.dvarahq.gateway.core.a2a;
  * <p>Enforcement is fail-soft by default (serve + mark). While a key is pinned for the agent, any card that is not
  * {@link #VERIFIED} — {@link #INVALID}, and {@link #UNSIGNED} (a downgrade) and {@link #SELF_SIGNED} — is
  * rejected with {@code A2A_CARD_SIGNATURE_INVALID} (502), as is any non-{@link #VERIFIED} card when
- * {@code a2a.discovery.require-signed-cards} is set (install-wide).</p>
+ * {@code a2a.discovery.require-signed-cards} is set (install-wide). While a key is pinned, a hop to the agent is
+ * refused the same way unless its card is {@link #VERIFIED}, whichever address the hop would use.</p>
  */
 public enum A2aCardTrustState {
 

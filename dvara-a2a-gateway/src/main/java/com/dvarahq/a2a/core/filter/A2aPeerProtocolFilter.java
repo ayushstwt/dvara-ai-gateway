@@ -28,7 +28,8 @@ import org.slf4j.LoggerFactory;
 /**
  * Order 412: refuses a hop to a peer whose Agent Card offers no interface the gateway can use, with
  * {@code 502 A2A_PEER_PROTOCOL_UNSUPPORTED} and the list of what the peer offers. Nothing is sent to the peer. A
- * chosen interface whose URL failed its checks is refused the same way, with {@code 502 A2A_PEER_URL_REFUSED}.
+ * chosen interface whose URL failed its checks is refused the same way, with {@code 502 A2A_PEER_URL_REFUSED}, and a
+ * hop to an agent whose card its pinned key does not verify with {@code 502 A2A_CARD_SIGNATURE_INVALID}.
  *
  * <p>The registry filter (400) makes the choice; this filter only acts on it. After the audit filter (410), so the
  * refusal is a hop with its row and its audit event, and before everything that decides on the message, since a hop
@@ -45,7 +46,9 @@ public class A2aPeerProtocolFilter implements A2aFilter {
         A2aPeerProtocol chosen = agent != null ? agent.getPeerProtocol() : null;
         if (chosen != null && chosen.isRefused()) {
             log.warn("A2A hop refused: agent={} {}: {} trace_id={}", request.getTargetAgentId(),
-                    A2aPeerProtocol.URL_REFUSED_CODE.equals(chosen.refusalCode())
+                    A2aPeerProtocol.CARD_REFUSED_CODE.equals(chosen.refusalCode())
+                            ? "has a card its pinned key does not verify"
+                            : A2aPeerProtocol.URL_REFUSED_CODE.equals(chosen.refusalCode())
                             ? "has a card URL that failed its checks" : "offers no interface this gateway can use",
                     chosen.refusal(), request.getTraceId());
             return A2aErrors.error(502, chosen.refusalCode(), message(request.getTargetAgentId(), chosen));
@@ -55,6 +58,10 @@ public class A2aPeerProtocolFilter implements A2aFilter {
 
     /** The refusal's text: the peer's offers, as {@link com.dvarahq.a2a.core.A2aPeerProtocols} named them. */
     public static String message(String agentId, A2aPeerProtocol chosen) {
+        if (A2aPeerProtocol.CARD_REFUSED_CODE.equals(chosen.refusalCode())) {
+            // A pinned key stops calls as it stops card reads: not to the registered endpoint either.
+            return "Upstream agent '" + agentId + "' was not called: " + chosen.refusal() + ".";
+        }
         if (A2aPeerProtocol.URL_REFUSED_CODE.equals(chosen.refusalCode())) {
             // The chosen interface's URL failed a check; the registered endpoint is not used in its place.
             return "Upstream agent '" + agentId + "' was not called: " + chosen.refusal()

@@ -32,7 +32,8 @@ package com.dvarahq.gateway.core.a2a;
  *                v0.3 card or no card. It is the peer's own text: the gateway's choice ({@code A2aPeerProtocols}) checks
  *                it on every hop ({@link A2aPeerInterfaces#urlRefusal} and the card's signature) before a hop is sent to it
  * @param refusalCode the error code of a refusal: {@link #REFUSED_CODE} when no entry can be used, {@link #URL_REFUSED_CODE}
- *                when the chosen entry's URL failed a check; null when one was chosen
+ *                when the chosen entry's URL failed a check, {@link #CARD_REFUSED_CODE} when a key is pinned for the
+ *                agent and its card is not verified by it; null when one was chosen
  */
 public record A2aPeerProtocol(String version, String binding, String tenant, Source source, String refusal,
                              String url, String refusalCode) {
@@ -59,6 +60,13 @@ public record A2aPeerProtocol(String version, String binding, String tenant, Sou
      */
     public static final String URL_REFUSED_CODE = "A2A_PEER_URL_REFUSED";
 
+    /**
+     * The code a hop is refused with while a key is pinned for the agent and its card is not {@code VERIFIED} by that
+     * key, or there is no card: the code a read of that card is refused with. The hop is refused whichever address it
+     * would use, the registered endpoint included.
+     */
+    public static final String CARD_REFUSED_CODE = "A2A_CARD_SIGNATURE_INVALID";
+
     /** Where a choice came from. */
     public enum Source {
         /** The card's {@code supportedInterfaces} (a v1.0 card). */
@@ -81,6 +89,11 @@ public record A2aPeerProtocol(String version, String binding, String tenant, Sou
     /** A choice whose entry's URL failed a check. Nothing is sent: the hop is refused and recorded. */
     public static A2aPeerProtocol urlRefused(String reason) {
         return new A2aPeerProtocol(null, null, null, Source.INTERFACES, reason, null, URL_REFUSED_CODE);
+    }
+
+    /** A hop to an agent whose card its pinned key does not verify. Nothing is sent: the hop is refused and recorded. */
+    public static A2aPeerProtocol cardRefused(String reason) {
+        return new A2aPeerProtocol(null, null, null, Source.INTERFACES, reason, null, CARD_REFUSED_CODE);
     }
 
     /** This choice, sent to {@code url} instead of the registered endpoint. */

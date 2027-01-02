@@ -47,7 +47,10 @@ import java.util.function.Function;
  * ({@link A2aPeerInterfaces#urlRefusal}), the connector applies the HTTPS rule to it, and the connection to it is
  * address-checked ({@code RegisteredUpstreamEgress}). The card is the peer's own text, so the card's signature counts
  * too: a card whose signature is {@code INVALID} never gives a URL, and while a key is pinned for the agent, or
- * {@code a2a.discovery.require-signed-cards} is on, only a URL the {@code VERIFIED} signature covers is followed. A URL
+ * {@code a2a.discovery.require-signed-cards} is on, only a URL the {@code VERIFIED} signature covers is followed.
+ * While a key is pinned, a card it does not verify, or no card, refuses the hop wherever it would go, the registered
+ * endpoint included ({@link A2aPeerProtocol#CARD_REFUSED_CODE}): the pin is the operator's word that only that key
+ * speaks for the agent, so whoever answers at its address without it gets no message and no credential. A URL
  * that fails is never replaced by the registered endpoint without a word: the hop is refused with
  * {@link A2aPeerProtocol#URL_REFUSED_CODE}, recorded and audited, and nothing is sent.
  *
@@ -114,7 +117,14 @@ public class A2aPeerProtocols {
     public A2aPeerProtocol choose(A2aAgent agent) {
         Cached cached = resolve(agent);
         A2aPeerProtocol choice = cached.choice();
-        if (choice.isRefused() || choice.url() == null) {
+        if (choice.isRefused()) {
+            return choice;
+        }
+        String unverified = pinnedKeyRefusal(agent, cached);
+        if (unverified != null) {
+            return A2aPeerProtocol.cardRefused(unverified);
+        }
+        if (choice.url() == null) {
             return choice;
         }
         String why = A2aPeerInterfaces.urlRefusal(choice.url(), agent.getEndpointUrl());
@@ -122,6 +132,32 @@ public class A2aPeerProtocols {
             why = signatureRefusal(agent, cached, choice.url());
         }
         return why == null ? choice : A2aPeerProtocol.urlRefused(why);
+    }
+
+    /**
+     * Why a key pinned for the agent refuses the hop, or null when none is pinned or the card is {@code VERIFIED} by it.
+     * Checked before the hop's address is, so it holds for the registered endpoint, a v0.3 card and no card.
+     */
+    private static String pinnedKeyRefusal(A2aAgent agent, Cached cached) {
+        if (!pinned(agent)) {
+            return null;
+        }
+        var trust = cached.trust();
+        var state = trust != null ? trust.state() : null;
+        if (state == com.dvarahq.gateway.core.a2a.A2aCardTrustState.VERIFIED) {
+            return null;
+        }
+        if (state == com.dvarahq.gateway.core.a2a.A2aCardTrustState.INVALID) {
+            return "a key is pinned for the agent, and its card's signature is invalid for that key ("
+                    + trust.detail() + ")";
+        }
+        return "a key is pinned for the agent, and its card is "
+                + (cached.fetchedAt() == null ? "not available" : state != null ? state : "not checked")
+                + ", not verified by that key";
+    }
+
+    private static boolean pinned(A2aAgent agent) {
+        return agent.getAgentPublicKey() != null && !agent.getAgentPublicKey().isBlank();
     }
 
     /**
@@ -135,7 +171,7 @@ public class A2aPeerProtocols {
         if (state == com.dvarahq.gateway.core.a2a.A2aCardTrustState.INVALID) {
             return "the card's signature is invalid (" + trust.detail() + "), so its URL is not followed";
         }
-        boolean pinned = agent.getAgentPublicKey() != null && !agent.getAgentPublicKey().isBlank();
+        boolean pinned = pinned(agent);
         if (!pinned && !requireSignedCards) {
             return null;
         }
@@ -200,9 +236,10 @@ public class A2aPeerProtocols {
             card = null;   // a card that cannot be read leaves the hop on 0.3 over JSON-RPC, as before
         }
         A2aPeerProtocol choice = select(card != null ? card.card() : null, agent.getEndpointUrl(), policy);
-        // The signature matters only when the card gives a URL: checked once per card and pinned key.
+        // The signature matters when the card gives a URL, and on every hop while a key is pinned: checked once per
+        // card and pinned key.
         com.dvarahq.gateway.core.a2a.card.A2aCardSignatureVerifier.Result trust = null;
-        if (choice.url() != null) {
+        if (card != null && card.card() != null && (choice.url() != null || pinned(agent))) {
             try {
                 trust = verifier.verify(card.card(), agent.getAgentPublicKey());
             } catch (RuntimeException e) {
